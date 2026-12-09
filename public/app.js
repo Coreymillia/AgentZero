@@ -1,5 +1,6 @@
 (() => {
   const statusEl = document.getElementById('status');
+  const followBtn = document.getElementById('follow-live');
   const filesEl = document.getElementById('files');
   const workspaceEl = document.getElementById('workspace');
   const mirrorUrlEl = document.getElementById('mirror-url');
@@ -9,6 +10,8 @@
 
   mirrorUrlEl.textContent = location.origin;
   mirrorUrlEl.href = location.origin;
+
+  let followLive = true;
 
   const term = new Terminal({
     cursorBlink: true,
@@ -31,6 +34,19 @@
   function setStatus(text, state = '') {
     statusEl.textContent = text;
     statusEl.dataset.state = state;
+  }
+
+  function setFollowLive(value) {
+    followLive = value;
+    followBtn.textContent = followLive ? 'Follow Live' : 'Scroll Back';
+    followBtn.dataset.mode = followLive ? 'live' : 'scroll';
+    followBtn.setAttribute('aria-pressed', String(!followLive));
+    if (followLive) {
+      term.scrollToBottom();
+      setStatus('Connected', 'ok');
+    } else {
+      setStatus('Viewing history', 'warn');
+    }
   }
 
   function connectTerminal() {
@@ -70,7 +86,46 @@
     }
   }
 
-  term.onData(sendInput);
+  term.attachCustomKeyEventHandler((ev) => {
+    if (followLive) return true;
+    if (ev.type !== 'keydown') return true;
+
+    switch (ev.key) {
+      case 'ArrowUp':
+        term.scrollLines(-1);
+        return false;
+      case 'ArrowDown':
+        term.scrollLines(1);
+        return false;
+      case 'PageUp':
+        term.scrollPages(-1);
+        return false;
+      case 'PageDown':
+        term.scrollPages(1);
+        return false;
+      case 'Home':
+        term.scrollToTop();
+        return false;
+      case 'End':
+        term.scrollToBottom();
+        return false;
+      default:
+        return false;
+    }
+  });
+
+  term.onScroll((viewportY) => {
+    const atBottom = viewportY >= term.buffer.active.baseY;
+    if (!atBottom && followLive) {
+      setFollowLive(false);
+    } else if (atBottom && !followLive) {
+      setFollowLive(true);
+    }
+  });
+
+  term.onData((data) => {
+    if (followLive) sendInput(data);
+  });
   window.addEventListener('resize', () => {
     fit.fit();
     sendResize();
@@ -143,6 +198,10 @@
     term.writeln(`\r\n[uploaded ${data.files.length} file(s)]\r\n`);
   });
 
+  followBtn.addEventListener('click', () => {
+    setFollowLive(!followLive);
+  });
+
   refreshBtn.addEventListener('click', refreshFiles);
 
   loadConfig().catch(() => {});
@@ -150,4 +209,5 @@
     filesEl.innerHTML = '<li class="empty">Unable to load file list</li>';
   });
   connectTerminal();
+  setFollowLive(true);
 })();

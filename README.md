@@ -14,7 +14,9 @@ AgentZero is a simple WebUI wrapper around the Pi coding agent.
 This repo is now the standalone home for the app. The browser UI is local and
 self-hosted, and the packaging scaffold is in place for CardputerZero.
 Pi and a local Node runtime are bundled into the app build, and the terminal
-launch plus browser mirror share the same live session.
+launch plus browser mirror share the same live session. The browser mirror has a
+small Follow Live / Scroll Back toggle so you can review history without typing
+into Pi.
 
 ## Run locally
 

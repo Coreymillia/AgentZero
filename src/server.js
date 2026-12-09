@@ -98,7 +98,10 @@ function htmlPage() {
       <h1>AgentZero</h1>
       <p>Pi terminal + browser mirror + file transfer</p>
     </div>
-    <div id="status" class="status">Connecting…</div>
+    <div class="status-group">
+      <button id="follow-live" class="follow-btn" type="button">Follow Live</button>
+      <div id="status" class="status">Connecting…</div>
+    </div>
   </header>
   <div class="browser-banner">
     <span>Optional browser mirror:</span>

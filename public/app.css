@@ -28,6 +28,11 @@ body { display: flex; flex-direction: column; }
   border-bottom: 1px solid var(--line);
   background: linear-gradient(180deg, #0b111a, #090d14);
 }
+.status-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
 .topbar h1 { margin: 0; font-size: 20px; }
 .topbar p { margin: 4px 0 0; color: var(--muted); }
 .browser-banner {
@@ -85,6 +90,16 @@ button, .upload-btn {
   font: inherit;
   cursor: pointer;
 }
+.follow-btn {
+  padding: 7px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.follow-btn[data-mode="scroll"] {
+  background: #25304a;
+  border-color: #3d4e72;
+}
+.status[data-state="warn"] { color: #f3c969; }
 .upload-btn input { display: none; }
 #terminal { height: calc(100vh - 160px); }
 .files-panel {
