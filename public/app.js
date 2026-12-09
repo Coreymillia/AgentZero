@@ -36,13 +36,19 @@
     statusEl.dataset.state = state;
   }
 
+  function scrollToLive() {
+    window.requestAnimationFrame(() => {
+      term.scrollToBottom();
+    });
+  }
+
   function setFollowLive(value) {
     followLive = value;
     followBtn.textContent = followLive ? 'Follow Live' : 'Scroll Back';
     followBtn.dataset.mode = followLive ? 'live' : 'scroll';
     followBtn.setAttribute('aria-pressed', String(!followLive));
     if (followLive) {
-      term.scrollToBottom();
+      scrollToLive();
       setStatus('Connected', 'ok');
     } else {
       setStatus('Viewing history', 'warn');
@@ -63,6 +69,7 @@
       const msg = JSON.parse(event.data);
       if (msg.type === 'output') {
         term.write(msg.data);
+        if (followLive) scrollToLive();
       } else if (msg.type === 'exit') {
         term.writeln(`\r\n[process exited: ${msg.exitCode ?? 'unknown'}]\r\n`);
       } else if (msg.type === 'error') {
@@ -124,7 +131,9 @@
   });
 
   term.onData((data) => {
-    if (followLive) sendInput(data);
+    if (!followLive) setFollowLive(true);
+    sendInput(data);
+    scrollToLive();
   });
   window.addEventListener('resize', () => {
     fit.fit();

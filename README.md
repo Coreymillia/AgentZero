@@ -16,7 +16,7 @@ self-hosted, and the packaging scaffold is in place for CardputerZero.
 Pi and a local Node runtime are bundled into the app build, and the terminal
 launch plus browser mirror share the same live session. The browser mirror has a
 small Follow Live / Scroll Back toggle so you can review history without typing
-into Pi.
+into Pi; typing or new output snaps the view back to the live prompt.
 
 ## Run locally
 
