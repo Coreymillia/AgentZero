@@ -1,0 +1,31 @@
+{
+  "package_name": "agentzero",
+  "version": "0.1.0",
+  "app_name": "AgentZero",
+  "bin_name": "agentzero",
+  "description": "WebUI wrapper around Pi with terminal access and file transfer",
+  "store": {
+    "summary": "A simple Pi WebUI with terminal and file transfer",
+    "description": "AgentZero starts a bundled Pi and browser mirror immediately, shares the same live session between terminal and browser, and adds simple file upload and download support for a workspace on the device.",
+    "categories": ["Development", "AI"],
+    "screenshots": ["screenshots/webui.png"],
+    "icon": "packaging/icon.png",
+    "license": "MIT",
+    "source_repo": "https://github.com/Coreymillia/AgentZero",
+    "author": {
+      "github": "Coreymillia",
+      "display_name": "Corey Millia"
+    },
+    "share_code": "AZER",
+    "permissions": {
+      "camera": false,
+      "microphone": false,
+      "imu": false,
+      "network": true,
+      "additional_hardware": false,
+      "background_service": false,
+      "external_display": false
+    },
+    "locales": {}
+  }
+}

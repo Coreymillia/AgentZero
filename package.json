@@ -1,0 +1,22 @@
+{
+  "name": "agentzero",
+  "private": true,
+  "version": "0.1.0",
+  "description": "WebUI wrapper around the Pi coding agent with terminal and file transfer",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js",
+    "build:pi": "bash scripts/build-pi.sh",
+    "build:node": "bash scripts/build-node-runtime.sh",
+    "vendor:webui": "bash scripts/vendor-webui.sh",
+    "check": "node --check src/server.js && node --check public/app.js",
+    "postinstall": "npm run vendor:webui"
+  },
+  "dependencies": {
+    "busboy": "1.6.0",
+    "node-pty": "1.0.0",
+    "ws": "8.18.0",
+    "xterm": "5.3.0",
+    "xterm-addon-fit": "0.8.0"
+  }
+}
