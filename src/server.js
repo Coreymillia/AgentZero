@@ -94,9 +94,13 @@ function htmlPage() {
 </head>
 <body>
   <header class="topbar">
-    <div>
+    <div class="title-block">
       <h1>AgentZero</h1>
-      <p>Pi terminal + browser mirror + file transfer</p>
+      <p>Pi terminal + browser mirror</p>
+      <div class="path-row compact">
+        <span>cwd:</span>
+        <code id="workspace"></code>
+      </div>
     </div>
     <div class="status-group">
       <button id="follow-live" class="follow-btn" type="button">Follow Live</button>
@@ -115,23 +119,6 @@ function htmlPage() {
         <div class="hint">Pi starts automatically and mirrors to the browser</div>
       </div>
       <div id="terminal"></div>
-    </section>
-    <section class="panel files-panel">
-      <div class="panel-header">
-        <h2>Files</h2>
-        <div class="actions">
-          <label class="upload-btn">
-            Upload
-            <input id="upload" type="file" multiple />
-          </label>
-          <button id="refresh">Refresh</button>
-        </div>
-      </div>
-      <div class="path-row">
-        <span>Workspace:</span>
-        <code id="workspace"></code>
-      </div>
-      <ul id="files" class="files"></ul>
     </section>
   </main>
   <script src="/vendor/xterm.js"></script>
