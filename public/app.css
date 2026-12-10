@@ -107,8 +107,18 @@ button, .upload-btn {
 }
 .status[data-state="warn"] { color: #f3c969; }
 .upload-btn input { display: none; }
-.terminal-panel { flex: 1; display: flex; flex-direction: column; }
-#terminal { flex: 1; min-height: 0; }
+.terminal-panel {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: min(42ch, 100%);
+}
+#terminal {
+  flex: 0 0 auto;
+  min-height: 0;
+  width: 100%;
+}
 .path-row.compact {
   padding: 0;
   border: 0;
