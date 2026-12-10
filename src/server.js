@@ -6,6 +6,8 @@ const Busboy = require('busboy');
 const WebSocket = require('ws');
 const pty = require('node-pty');
 
+const { DeviceUi } = require('./device-ui');
+
 const ROOT = path.resolve(process.env.AGENTZERO_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const PORT = Number(process.env.PORT || 3000);
 const PI_COMMAND = process.env.PI_COMMAND || 'pi';
@@ -13,13 +15,52 @@ const PI_ARGS = (process.env.PI_ARGS || '').trim() ? process.env.PI_ARGS.trim().
 const PI_CWD = path.resolve(process.env.PI_CWD || ROOT);
 
 const TERMINAL_BUFFER_LIMIT = 64 * 1024;
+const DEVICE_STATE_PATH = path.join(ROOT, '.agentzero', 'device-state.json');
 let sharedShell = null;
 let terminalBuffer = '';
+let deviceInputBuffer = '';
+let deviceMode = 'chat';
+let deviceAuthProvider = process.env.PI_AUTH_PROVIDER || 'openai';
+let deviceLoginSecret = '';
+let browserEnabled = process.env.AGENTZERO_BROWSER === '1';
+let loginInFlight = false;
 const terminalClients = new Set();
+const deviceUi = new DeviceUi();
 
 function ensureRoot() {
   fs.mkdirSync(ROOT, { recursive: true });
   fs.mkdirSync(PI_CWD, { recursive: true });
+}
+
+function loadDeviceState() {
+  try {
+    const raw = fs.readFileSync(DEVICE_STATE_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.loginSecret === 'string') {
+      deviceLoginSecret = parsed.loginSecret;
+    }
+    if (parsed && typeof parsed.authProvider === 'string' && parsed.authProvider) {
+      deviceAuthProvider = parsed.authProvider;
+    }
+    if (parsed && typeof parsed.browserEnabled === 'boolean') {
+      browserEnabled = parsed.browserEnabled;
+    }
+  } catch {
+    // No saved device state yet.
+  }
+}
+
+function saveDeviceState() {
+  fs.mkdirSync(path.dirname(DEVICE_STATE_PATH), { recursive: true });
+  fs.writeFileSync(
+    DEVICE_STATE_PATH,
+    `${JSON.stringify({
+      loginSecret: deviceLoginSecret,
+      authProvider: deviceAuthProvider,
+      browserEnabled,
+    }, null, 2)}\n`,
+    'utf8',
+  );
 }
 
 function safeResolve(base, rel = '') {
@@ -96,7 +137,7 @@ function htmlPage() {
   <header class="topbar">
     <div class="title-block">
       <h1>AgentZero</h1>
-      <p>Pi terminal + browser mirror</p>
+      <p>AgentZero terminal + browser helper</p>
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
@@ -108,7 +149,7 @@ function htmlPage() {
     </div>
   </header>
   <div class="browser-banner">
-    <span>Optional browser mirror:</span>
+    <span>Optional browser helper:</span>
     <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
     <span class="banner-note">Pi is already running in the shared session.</span>
   </div>
@@ -116,7 +157,7 @@ function htmlPage() {
     <section class="panel terminal-panel">
       <div class="panel-header">
         <h2>Terminal</h2>
-        <div class="hint">Pi starts automatically and mirrors to the browser</div>
+        <div class="hint">Pi starts automatically; browser is optional</div>
       </div>
       <div id="terminal"></div>
     </section>
@@ -124,6 +165,33 @@ function htmlPage() {
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/xterm-addon-fit.js"></script>
   <script src="/app.js"></script>
+</body>
+</html>`;
+}
+
+function browserDisabledPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentZero browser disabled</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    html, body { margin: 0; min-height: 100%; background: #080b10; color: #d8e4ff; }
+    body { display: grid; place-items: center; padding: 24px; }
+    .card { max-width: 560px; border: 1px solid #27364c; border-radius: 16px; padding: 20px; background: #0f1620; }
+    h1 { margin: 0 0 12px; font-size: 20px; }
+    p { margin: 0 0 12px; line-height: 1.45; color: #b8c7e6; }
+    code { display: inline-block; margin: 4px 0 0; padding: 6px 10px; border-radius: 8px; background: #121b29; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Browser helper is off</h1>
+    <p>AgentZero is running in device/CLI mode. Press <code>Ctrl+B</code> on the device to toggle the browser helper back on.</p>
+    <p>The browser is optional and stays disabled until you explicitly turn it on.</p>
+  </div>
 </body>
 </html>`;
 }
@@ -183,10 +251,159 @@ function broadcastTerminal(payload) {
 
 function writeTerminalOutput(data) {
   appendTerminalBuffer(data);
+  deviceUi.appendOutput(data);
   if (process.stdout.writable) {
     process.stdout.write(data);
   }
   broadcastTerminal({ type: 'output', data });
+}
+
+function enterLoginMode() {
+  deviceMode = 'login';
+  deviceInputBuffer = '';
+  deviceUi.setMode('login');
+  deviceUi.setInputPlaceholder(`API key for ${deviceAuthProvider}`);
+  deviceUi.setInputText('');
+  deviceUi.setStatus(`Enter API key for ${deviceAuthProvider}`);
+  deviceUi.appendOutput(`[login] Enter API key for ${deviceAuthProvider} and press Enter.`);
+}
+
+function leaveLoginMode(saved) {
+  deviceMode = 'chat';
+  deviceUi.setMode('chat');
+  deviceUi.setInputPlaceholder('');
+  deviceUi.clearInputText();
+  if (saved) {
+    try {
+      saveDeviceState();
+      deviceUi.setStatus(`Login saved for ${deviceAuthProvider}`);
+    } catch (err) {
+      deviceUi.setStatus('Save failed');
+      deviceUi.appendOutput(`[login] Could not save auth state: ${err.message}`);
+    }
+  } else {
+    deviceUi.setStatus('Login cancelled');
+  }
+}
+
+function showAuthState() {
+  const lines = [
+    `[auth] provider: ${deviceAuthProvider}`,
+    `[auth] mode: ${deviceMode}`,
+    `[auth] secret staged: ${deviceLoginSecret ? 'yes' : 'no'}`,
+    `[auth] login in flight: ${loginInFlight ? 'yes' : 'no'}`,
+    `[auth] browser helper: ${browserEnabled ? 'on' : 'off'}`,
+  ];
+  deviceUi.appendOutput(lines.join('\n'));
+  deviceUi.setStatus(`Auth state shown for ${deviceAuthProvider}`);
+}
+
+function setAuthProvider(provider) {
+  const next = provider ? String(provider).trim() : '';
+  if (!next) {
+    return false;
+  }
+  deviceAuthProvider = next;
+  try {
+    saveDeviceState();
+  } catch {
+    // Keep running even if the save fails.
+  }
+  deviceUi.setStatus(`Auth provider set to ${deviceAuthProvider}`);
+  deviceUi.appendOutput(`[auth] provider set to ${deviceAuthProvider}`);
+  return true;
+}
+
+function toggleBrowserHelper() {
+  browserEnabled = !browserEnabled;
+  try {
+    saveDeviceState();
+  } catch {
+    // Ignore save errors here; the toggle still applies in memory.
+  }
+  const state = browserEnabled ? 'enabled' : 'disabled';
+  deviceUi.appendOutput(`[browser] helper ${state}.`);
+  deviceUi.setStatus(`Browser helper ${state}`);
+}
+
+async function runAuthLogin(provider, secret) {
+  return new Promise((resolve) => {
+    let finished = false;
+    let secretSent = false;
+    const authShell = pty.spawn(PI_COMMAND, ['auth', 'login', provider, '--api-key'], {
+      name: 'xterm-256color',
+      cols: 120,
+      rows: 32,
+      cwd: PI_CWD,
+      env: process.env,
+    });
+
+    const sendSecret = () => {
+      if (finished || secretSent) {
+        return;
+      }
+      secretSent = true;
+      authShell.write(`${secret}\r`);
+    };
+
+    authShell.onData((data) => {
+      writeTerminalOutput(data);
+    });
+
+    authShell.onExit(({ exitCode, signal }) => {
+      finished = true;
+      resolve({ exitCode, signal });
+    });
+
+    setTimeout(sendSecret, 100);
+    setTimeout(sendSecret, 500);
+  });
+}
+
+async function completeLogin(provider, secret) {
+  if (loginInFlight)
+    return;
+  loginInFlight = true;
+  deviceUi.setStatus(`Logging in to ${provider}`);
+  deviceUi.appendOutput(`[login] Running auth for ${provider}...`);
+  try {
+    const result = await runAuthLogin(provider, secret);
+    if ((result.exitCode ?? 1) === 0) {
+      deviceLoginSecret = '';
+      saveDeviceState();
+      deviceUi.appendOutput(`[login] Saved API key for ${provider}.`);
+      deviceUi.setStatus(`Login saved for ${provider}`);
+    } else {
+      deviceUi.appendOutput(`[login] Auth failed for ${provider}.`);
+      deviceUi.setStatus(`Login failed for ${provider}`);
+    }
+  } finally {
+    loginInFlight = false;
+    deviceMode = 'chat';
+    deviceUi.setMode('chat');
+    deviceUi.setInputPlaceholder('');
+    deviceUi.clearInputText();
+  }
+}
+
+function handleDeviceInput(data) {
+  const text = data == null ? '' : String(data);
+  if (!text || !sharedShell) {
+    return;
+  }
+
+  let forwarded = '';
+  for (const ch of text) {
+    if (ch === '\u0002') {
+      toggleBrowserHelper();
+      continue;
+    }
+    forwarded += ch;
+  }
+
+  if (forwarded) {
+    sharedShell.write(forwarded);
+  }
 }
 
 function startPiSession() {
@@ -202,20 +419,19 @@ function startPiSession() {
   } catch (err) {
     const message = `\r\n[failed to start ${PI_COMMAND}: ${err.message}]\r\n`;
     appendTerminalBuffer(message);
-    if (process.stdout.writable) {
-      process.stdout.write(message);
-    }
+    deviceUi.appendOutput(message);
+    deviceUi.setStatus('Error');
     broadcastTerminal({ type: 'error', message: err.message });
     return null;
   }
 
+  deviceUi.setStatus('Running');
   sharedShell.onData(writeTerminalOutput);
   sharedShell.onExit(({ exitCode, signal }) => {
     const message = `\r\n[process exited: ${exitCode ?? 'unknown'}${signal ? `, signal ${signal}` : ''}]\r\n`;
     appendTerminalBuffer(message);
-    if (process.stdout.writable) {
-      process.stdout.write(message);
-    }
+    deviceUi.appendOutput(message);
+    deviceUi.setStatus('Stopped');
     broadcastTerminal({ type: 'exit', exitCode, signal });
     sharedShell = null;
   });
@@ -230,9 +446,7 @@ function attachStdinMirror() {
   }
   process.stdin.resume();
   process.stdin.on('data', (chunk) => {
-    if (sharedShell) {
-      sharedShell.write(chunk.toString('utf8'));
-    }
+    handleDeviceInput(chunk.toString('utf8'));
   });
 }
 
@@ -265,7 +479,7 @@ function createTerminalSocket(ws) {
     try {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        sharedShell?.write(msg.data);
+        handleDeviceInput(msg.data);
       } else if (msg.type === 'resize') {
         const cols = Math.max(20, Number(msg.cols) || 120);
         const rows = Math.max(5, Number(msg.rows) || 32);
@@ -283,6 +497,8 @@ function createTerminalSocket(ws) {
 
 async function main() {
   ensureRoot();
+  loadDeviceState();
+  deviceUi.setStatus(deviceLoginSecret ? `Login staged for ${deviceAuthProvider}` : `Ready for ${deviceAuthProvider}`);
   startPiSession();
   attachStdinMirror();
 
@@ -292,7 +508,12 @@ async function main() {
     const url = new URL(req.url, `http://${req.headers.host}`);
 
     if (req.method === 'GET' && url.pathname === '/') {
-      return serveText(res, 200, htmlPage(), 'text/html; charset=utf-8');
+      return serveText(
+        res,
+        200,
+        browserEnabled ? htmlPage() : browserDisabledPage(),
+        'text/html; charset=utf-8',
+      );
     }
 
     if (req.method === 'GET' && url.pathname === '/app.js') {
@@ -326,6 +547,14 @@ async function main() {
         piCommand: PI_COMMAND,
         piArgs: PI_ARGS,
         piCwd: PI_CWD,
+      });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/device-ui') {
+      return sendJson(res, 200, {
+        ok: true,
+        rendered: deviceUi.rendered,
+        ui: deviceUi.snapshot(),
       });
     }
 
@@ -378,21 +607,23 @@ async function main() {
 
   server.listen(PORT, () => {
     const mirrorUrl = `http://127.0.0.1:${PORT}/`;
-    const notice = [
-      '',
-      `[AgentZero] Browser mirror: ${mirrorUrl}`,
-      '[AgentZero] Open this URL in any browser on the device or network.',
-      '[AgentZero] Pi is already running in the shared terminal session.',
-      '',
-    ].join('\r\n');
+    const notice = browserEnabled
+      ? [
+          '',
+          `[AgentZero] Browser helper: ${mirrorUrl}`,
+          '[AgentZero] Open this URL in any browser on the device or network.',
+          '[AgentZero] Browser helper is enabled.',
+          '',
+        ].join('\r\n')
+      : [
+          '',
+          '[AgentZero] Browser helper is disabled.',
+          '[AgentZero] Press Ctrl+B in the terminal to toggle it on.',
+          '[AgentZero] Pi is already running in the shared terminal session.',
+          '',
+        ].join('\r\n');
     appendTerminalBuffer(notice);
-    if (process.stdout.writable) {
-      process.stdout.write(notice);
-    }
     broadcastTerminal({ type: 'output', data: notice });
-    console.log(`AgentZero listening on http://localhost:${PORT}`);
-    console.log(`Workspace: ${ROOT}`);
-    console.log(`Pi command: ${PI_COMMAND} ${PI_ARGS.join(' ')}`.trim());
   });
 }
 
