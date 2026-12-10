@@ -1,10 +1,12 @@
 const http = require('http');
 const fs = require('fs');
 const fsp = require('fs/promises');
+const os = require('os');
 const path = require('path');
 const Busboy = require('busboy');
 const WebSocket = require('ws');
 const pty = require('node-pty');
+const { startDeviceUi } = require('./device-ui');
 
 const ROOT = path.resolve(process.env.AGENTZERO_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const PORT = Number(process.env.PORT || 3000);
@@ -16,6 +18,17 @@ const TERMINAL_BUFFER_LIMIT = 64 * 1024;
 let sharedShell = null;
 let terminalBuffer = '';
 const terminalClients = new Set();
+const browserClients = new Set();
+const deviceClients = new Set();
+const sessionState = {
+  launchDir: PI_CWD,
+  mirrorUrl: '',
+  deviceUrl: '',
+  piRunning: false,
+  screenMode: 'input',
+};
+let pendingRestart = false;
+let deviceUi = null;
 
 function ensureRoot() {
   fs.mkdirSync(ROOT, { recursive: true });
@@ -82,7 +95,7 @@ function serveFile(res, filePath, contentType) {
   }
 }
 
-function htmlPage() {
+function devicePage() {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -92,11 +105,57 @@ function htmlPage() {
   <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/app.css" />
 </head>
-<body>
+<body class="device-layout">
+  <div id="typed-preview" class="device-typed-preview" aria-live="polite">pi&gt; </div>
+  <header class="device-header">
+    <div class="title-block">
+      <h1>AgentZero</h1>
+      <p>Device-first terminal</p>
+      <div class="path-row compact">
+        <span>cwd:</span>
+        <code id="workspace"></code>
+      </div>
+      <div class="path-row compact">
+        <span>launch:</span>
+        <code id="launch-dir"></code>
+      </div>
+    </div>
+    <div class="status-group">
+      <div id="status" class="status">Connecting…</div>
+      <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
+    </div>
+  </header>
+  <section class="device-input-bar" aria-label="command input">
+    <span class="device-prompt">pi&gt;</span>
+    <input id="device-input" class="device-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus />
+    <button id="device-send" type="button">Send</button>
+    <button id="device-chdir" type="button">Dir</button>
+  </section>
+  <main class="device-shell">
+    <div id="device-output" class="device-output"></div>
+  </main>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/xterm-addon-fit.js"></script>
+  <script src="/device.js"></script>
+</body>
+</html>`;
+}
+
+function mirrorPage() {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentZero Mirror</title>
+  <link rel="stylesheet" href="/vendor/xterm.css" />
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body class="browser-layout">
   <header class="topbar">
     <div class="title-block">
       <h1>AgentZero</h1>
-      <p>Pi terminal + browser mirror</p>
+      <p>Optional browser mirror</p>
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
@@ -108,17 +167,33 @@ function htmlPage() {
     </div>
   </header>
   <div class="browser-banner">
-    <span>Optional browser mirror:</span>
+    <span>Mirror:</span>
     <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
-    <span class="banner-note">Pi is already running in the shared session.</span>
   </div>
   <main class="layout">
     <section class="panel terminal-panel">
       <div class="panel-header">
         <h2>Terminal</h2>
-        <div class="hint">Pi starts automatically and mirrors to the browser</div>
+        <div class="hint">Mirror of the same live Pi session</div>
       </div>
       <div id="terminal"></div>
+    </section>
+    <section class="panel files-panel">
+      <div class="panel-header">
+        <h2>Files</h2>
+        <div class="actions">
+          <label class="upload-btn">
+            Upload
+            <input id="upload" type="file" multiple />
+          </label>
+          <button id="refresh" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="path-row files-path-row">
+        <span>Workspace:</span>
+        <code id="files-path"></code>
+      </div>
+      <ul id="files" class="files"></ul>
     </section>
   </main>
   <script src="/vendor/xterm.js"></script>
@@ -172,21 +247,63 @@ function appendTerminalBuffer(data) {
   }
 }
 
-function broadcastTerminal(payload) {
+function broadcastToClients(clients, payload) {
   const message = JSON.stringify(payload);
-  for (const ws of terminalClients) {
+  for (const ws of clients) {
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(message);
     }
   }
 }
 
+function broadcastTerminal(payload) {
+  broadcastToClients(terminalClients, payload);
+}
+
+function broadcastSessionState() {
+  broadcastToClients(terminalClients, { type: 'state', data: getSessionState() });
+}
+
 function writeTerminalOutput(data) {
   appendTerminalBuffer(data);
-  if (process.stdout.writable) {
+  if (deviceUi && typeof deviceUi.appendOutput === 'function') {
+    deviceUi.appendOutput(data);
+  } else if (process.stdout.writable) {
     process.stdout.write(data);
   }
   broadcastTerminal({ type: 'output', data });
+}
+
+function getSessionState() {
+  return {
+    launchDir: sessionState.launchDir,
+    mirrorUrl: sessionState.mirrorUrl,
+    deviceUrl: sessionState.deviceUrl,
+    piRunning: sessionState.piRunning,
+    screenMode: sessionState.screenMode,
+    piCommand: PI_COMMAND,
+    piArgs: PI_ARGS,
+    bufferSize: terminalBuffer.length,
+  };
+}
+
+function setLaunchDir(nextDir) {
+  const resolved = safeResolve(ROOT, nextDir || '.');
+  fs.mkdirSync(resolved, { recursive: true });
+  sessionState.launchDir = resolved;
+  deviceUi?.setCwd?.(resolved);
+  broadcastSessionState();
+  return resolved;
+}
+
+function replayTerminalBuffer(ws) {
+  if (!terminalBuffer || ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'output', data: terminalBuffer }));
+}
+
+function sendSessionState(ws) {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  ws.send(JSON.stringify({ type: 'state', data: getSessionState() }));
 }
 
 function startPiSession() {
@@ -196,16 +313,27 @@ function startPiSession() {
       name: 'xterm-256color',
       cols: 120,
       rows: 32,
-      cwd: PI_CWD,
+      cwd: sessionState.launchDir,
       env: process.env,
     });
+    sessionState.piRunning = true;
+    broadcastSessionState();
+    if (deviceUi?.setStatus) {
+      deviceUi.setStatus('Running', 'ok');
+      deviceUi.setCwd(sessionState.launchDir);
+    }
   } catch (err) {
     const message = `\r\n[failed to start ${PI_COMMAND}: ${err.message}]\r\n`;
     appendTerminalBuffer(message);
-    if (process.stdout.writable) {
+    if (deviceUi && typeof deviceUi.appendOutput === 'function') {
+      deviceUi.appendOutput(message);
+      deviceUi.setStatus?.('Failed to start', 'bad');
+    } else if (process.stdout.writable) {
       process.stdout.write(message);
     }
     broadcastTerminal({ type: 'error', message: err.message });
+    sessionState.piRunning = false;
+    broadcastSessionState();
     return null;
   }
 
@@ -213,18 +341,72 @@ function startPiSession() {
   sharedShell.onExit(({ exitCode, signal }) => {
     const message = `\r\n[process exited: ${exitCode ?? 'unknown'}${signal ? `, signal ${signal}` : ''}]\r\n`;
     appendTerminalBuffer(message);
-    if (process.stdout.writable) {
+    if (deviceUi && typeof deviceUi.appendOutput === 'function') {
+      deviceUi.appendOutput(message);
+      deviceUi.setStatus?.('Exited', 'bad');
+    } else if (process.stdout.writable) {
       process.stdout.write(message);
     }
     broadcastTerminal({ type: 'exit', exitCode, signal });
     sharedShell = null;
+    sessionState.piRunning = false;
+    broadcastSessionState();
+    if (pendingRestart) {
+      pendingRestart = false;
+      startPiSession();
+    }
   });
 
   return sharedShell;
 }
 
+function restartPiSession() {
+  pendingRestart = true;
+  if (sharedShell) {
+    try {
+      sharedShell.kill();
+    } catch {
+      // ignore kill errors
+    }
+  } else {
+    pendingRestart = false;
+    startPiSession();
+  }
+}
+
+function handleSharedInput(data) {
+  if (!sharedShell) {
+    startPiSession();
+  }
+  sharedShell?.write(data);
+}
+
+function handleSharedResize(cols, rows) {
+  if (sharedShell) {
+    sharedShell.resize(cols, rows);
+  }
+}
+
+function startDeviceInterface() {
+  if (!process.stdout.isTTY || deviceUi) return deviceUi;
+  deviceUi = startDeviceUi({
+    cwd: sessionState.launchDir,
+    onSubmit: (line) => {
+      if (!sharedShell) {
+        startPiSession();
+      }
+      sharedShell?.write(`${line}\r`);
+    },
+    onResize: (cols, rows) => {
+      handleSharedResize(cols, Math.max(5, rows - 2));
+    },
+    onExit: () => {},
+  });
+  return deviceUi;
+}
+
 function attachStdinMirror() {
-  if (!process.stdin.isTTY) return;
+  if (!process.stdin.isTTY || deviceUi) return;
   if (typeof process.stdin.setRawMode === 'function') {
     process.stdin.setRawMode(true);
   }
@@ -251,38 +433,79 @@ async function handleDownload(req, res, query) {
   fs.createReadStream(filePath).pipe(res);
 }
 
-function createTerminalSocket(ws) {
+function createBrowserSocket(ws) {
   terminalClients.add(ws);
-  if (terminalBuffer) {
-    ws.send(JSON.stringify({ type: 'output', data: terminalBuffer }));
-  }
+  browserClients.add(ws);
 
   if (!sharedShell) {
     startPiSession();
   }
 
+  sendSessionState(ws);
+  replayTerminalBuffer(ws);
+
   ws.on('message', (raw) => {
     try {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        sharedShell?.write(msg.data);
+        handleSharedInput(msg.data);
       } else if (msg.type === 'resize') {
         const cols = Math.max(20, Number(msg.cols) || 120);
         const rows = Math.max(5, Number(msg.rows) || 32);
-        sharedShell?.resize(cols, rows);
+        handleSharedResize(cols, rows);
       }
     } catch {
-      // Ignore malformed messages.
+      // ignore malformed
     }
   });
 
   ws.on('close', () => {
     terminalClients.delete(ws);
+    browserClients.delete(ws);
+  });
+}
+
+function createDeviceSocket(ws) {
+  terminalClients.add(ws);
+  deviceClients.add(ws);
+
+  if (!sharedShell) {
+    startPiSession();
+  }
+
+  sendSessionState(ws);
+  replayTerminalBuffer(ws);
+
+  ws.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'submit' && typeof msg.data === 'string') {
+        handleSharedInput(msg.data);
+      } else if (msg.type === 'set-dir' && typeof msg.data === 'string') {
+        setLaunchDir(msg.data);
+      } else if (msg.type === 'start') {
+        startPiSession();
+      } else if (msg.type === 'restart') {
+        restartPiSession();
+      } else if (msg.type === 'resize') {
+        const cols = Math.max(20, Number(msg.cols) || 80);
+        const rows = Math.max(5, Number(msg.rows) || 24);
+        handleSharedResize(cols, rows);
+      }
+    } catch {
+      // ignore malformed
+    }
+  });
+
+  ws.on('close', () => {
+    terminalClients.delete(ws);
+    deviceClients.delete(ws);
   });
 }
 
 async function main() {
   ensureRoot();
+  startDeviceInterface();
   startPiSession();
   attachStdinMirror();
 
@@ -292,11 +515,23 @@ async function main() {
     const url = new URL(req.url, `http://${req.headers.host}`);
 
     if (req.method === 'GET' && url.pathname === '/') {
-      return serveText(res, 200, htmlPage(), 'text/html; charset=utf-8');
+      return serveText(res, 200, mirrorPage(), 'text/html; charset=utf-8');
+    }
+
+    if (req.method === 'GET' && url.pathname === '/device') {
+      return serveText(res, 200, devicePage(), 'text/html; charset=utf-8');
+    }
+
+    if (req.method === 'GET' && url.pathname === '/mirror') {
+      return serveText(res, 200, mirrorPage(), 'text/html; charset=utf-8');
     }
 
     if (req.method === 'GET' && url.pathname === '/app.js') {
       return serveFile(res, path.join(publicDir, 'app.js'), 'application/javascript; charset=utf-8');
+    }
+
+    if (req.method === 'GET' && url.pathname === '/device.js') {
+      return serveFile(res, path.join(publicDir, 'device.js'), 'application/javascript; charset=utf-8');
     }
 
     if (req.method === 'GET' && url.pathname === '/app.css') {
@@ -323,10 +558,17 @@ async function main() {
     if (req.method === 'GET' && url.pathname === '/api/config') {
       return sendJson(res, 200, {
         workspace: ROOT,
+        launchDir: sessionState.launchDir,
+        mirrorUrl: sessionState.mirrorUrl,
+        deviceUrl: sessionState.deviceUrl,
         piCommand: PI_COMMAND,
         piArgs: PI_ARGS,
         piCwd: PI_CWD,
       });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/session') {
+      return sendJson(res, 200, getSessionState());
     }
 
     if (req.method === 'GET' && url.pathname === '/api/files') {
@@ -363,13 +605,24 @@ async function main() {
   });
 
   const wss = new WebSocket.Server({ noServer: true });
-  wss.on('connection', createTerminalSocket);
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
+    if (url.pathname === '/ws/browser') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        createBrowserSocket(ws);
+      });
+      return;
+    }
+    if (url.pathname === '/ws/device') {
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        createDeviceSocket(ws);
+      });
+      return;
+    }
     if (url.pathname === '/ws/terminal') {
       wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
+        createBrowserSocket(ws);
       });
       return;
     }
@@ -377,19 +630,43 @@ async function main() {
   });
 
   server.listen(PORT, () => {
-    const mirrorUrl = `http://127.0.0.1:${PORT}/`;
+    const advertisedHost = process.env.AGENTZERO_PUBLIC_URL
+      ? (() => {
+          try {
+            return new URL(process.env.AGENTZERO_PUBLIC_URL).host;
+          } catch {
+            return process.env.AGENTZERO_PUBLIC_URL.replace(/^https?:\/\//, '');
+          }
+        })()
+      : (() => {
+          const interfaces = os.networkInterfaces();
+          for (const entries of Object.values(interfaces)) {
+            for (const iface of entries || []) {
+              if (iface && iface.family === 'IPv4' && !iface.internal) {
+                return `${iface.address}:${PORT}`;
+              }
+            }
+          }
+          return `127.0.0.1:${PORT}`;
+        })();
+    sessionState.deviceUrl = `http://${advertisedHost}/`;
+    sessionState.mirrorUrl = `http://${advertisedHost}/mirror`;
     const notice = [
       '',
-      `[AgentZero] Browser mirror: ${mirrorUrl}`,
-      '[AgentZero] Open this URL in any browser on the device or network.',
+      `[AgentZero] Device UI: ${sessionState.deviceUrl}`,
+      `[AgentZero] Browser mirror: ${sessionState.mirrorUrl}`,
+      '[AgentZero] Browser mirror is optional.',
       '[AgentZero] Pi is already running in the shared terminal session.',
       '',
     ].join('\r\n');
     appendTerminalBuffer(notice);
-    if (process.stdout.writable) {
+    if (deviceUi?.appendOutput) {
+      deviceUi.appendOutput(notice);
+    } else if (process.stdout.writable) {
       process.stdout.write(notice);
     }
     broadcastTerminal({ type: 'output', data: notice });
+    broadcastSessionState();
     console.log(`AgentZero listening on http://localhost:${PORT}`);
     console.log(`Workspace: ${ROOT}`);
     console.log(`Pi command: ${PI_COMMAND} ${PI_ARGS.join(' ')}`.trim());

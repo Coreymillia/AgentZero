@@ -4,19 +4,17 @@ AgentZero is a simple WebUI wrapper around the Pi coding agent.
 
 ## What it does
 
-- starts Pi in a browser-based terminal session
-- lets you upload files to the device
-- lets you download files back from the device
+- starts Pi in a device-first input/live session
 - keeps Pi itself unchanged
+- includes an optional browser mirror for advanced use
 
 ## Status
 
 This repo is now the standalone home for the app. The browser UI is local and
 self-hosted, and the packaging scaffold is in place for CardputerZero.
-Pi and a local Node runtime are bundled into the app build, and the terminal
-launch plus browser mirror share the same live session. The browser mirror has a
-small Follow Live / Scroll Back toggle so you can review history without typing
-into Pi; typing or new output snaps the view back to the live prompt.
+Pi and a local Node runtime are bundled into the app build. The device UI
+opens first on a small input screen, then switches to a live output screen once
+you submit. The browser mirror is optional and shares the same live session.
 
 ## Run locally
 
@@ -25,16 +23,22 @@ npm install
 npm start
 ```
 
-Then open:
+Then open the device UI at:
 
 ```text
-http://localhost:3000
+http://localhost:3000/
+```
+
+Optional browser mirror:
+
+```text
+http://localhost:3000/mirror
 ```
 
 ## Environment variables
 
 - `PORT` — HTTP port, default `3000`
-- `AGENTZERO_WORKSPACE` — workspace directory exposed to file upload/download, default `./workspace`
+- `AGENTZERO_WORKSPACE` — workspace directory / launch root for the app, default `./workspace`
 - `PI_COMMAND` — command used to launch Pi, default `pi`
 - `PI_ARGS` — extra arguments for Pi, split on spaces
 - `PI_CWD` — working directory for Pi, default workspace directory
