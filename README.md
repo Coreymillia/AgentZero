@@ -14,11 +14,35 @@ AgentZero is a simple WebUI wrapper around the Pi coding agent.
 This repo is now the standalone home for the app. The browser UI is local and
 self-hosted, and the packaging scaffold is in place for CardputerZero.
 Pi and a local Node runtime are bundled into the app build, and the terminal
-launch plus browser mirror share the same live session. The browser mirror has a
-small Follow Live / Scroll Back toggle so you can review history without typing
-into Pi; typing or new output snaps the view back to the live prompt.
+launch plus browser mirror share the same live session. The current build keeps
+the browser helper enabled, while the device screen stays intentionally narrow
+so text wraps instead of running off the CardputerZero display. The browser
+mirror has a small Follow Live / Scroll Back toggle so you can review history
+without typing into Pi; typing or new output snaps the view back to the live
+prompt.
 
-## Run locally
+AgentZero is device-first: use the CardputerZero UI for day-to-day work, and use
+the browser as a live mirror when you want a second view.
+
+Pi may take a short warm-up after launch before the prompt and model list are
+fully ready.
+
+## CardputerZero controls
+
+- `Fn + PgUp` / `Fn + PgDn` scroll the terminal output history on the device.
+- `Fn + Arrow keys` move through Pi's interactive selection lists and `/`
+  command menus.
+- `Ctrl + B` toggles the browser helper on or off on the device. The state is
+  stored in `.agentzero/device-state.json`.
+- Provider and model selection are handled by Pi itself; use `/login` first, then
+  `/model` to choose the model you want to work with.
+
+## Getting started
+
+1. Launch AgentZero on the CardputerZero.
+2. First, use `/login` to authenticate one of the available providers.
+3. Use `/model` to pick the model you want.
+4. Start working in the terminal; the browser mirror will follow along.
 
 ```bash
 npm install
@@ -31,6 +55,8 @@ Then open:
 http://localhost:3000
 ```
 
+If the session feels slow right after launch, give Pi a moment to warm up.
+
 ## Environment variables
 
 - `PORT` — HTTP port, default `3000`
@@ -38,6 +64,14 @@ http://localhost:3000
 - `PI_COMMAND` — command used to launch Pi, default `pi`
 - `PI_ARGS` — extra arguments for Pi, split on spaces
 - `PI_CWD` — working directory for Pi, default workspace directory
+
+## Screenshots
+
+![CardputerZero UI](Images/IMG_20261210_092145314_HDR.jpg)
+
+![Browser mirror on PC](Images/IMG_20261210_092428495_HDR.jpg)
+
+![Model selection and login flow](Images/IMG_20261210_093441397_HDR.jpg)
 
 ## Vendor browser assets
 

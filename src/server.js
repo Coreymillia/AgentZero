@@ -16,6 +16,7 @@ const PI_CWD = path.resolve(process.env.PI_CWD || ROOT);
 
 const TERMINAL_BUFFER_LIMIT = 64 * 1024;
 const DEVICE_STATE_PATH = path.join(ROOT, '.agentzero', 'device-state.json');
+const PI_SETTINGS_PATH = path.join(process.env.HOME || process.cwd(), '.pi', 'agent', 'settings.json');
 let sharedShell = null;
 let terminalBuffer = '';
 let deviceInputBuffer = '';
@@ -23,6 +24,8 @@ let deviceMode = 'chat';
 let deviceAuthProvider = process.env.PI_AUTH_PROVIDER || 'openai';
 let deviceLoginSecret = '';
 let browserEnabled = process.env.AGENTZERO_BROWSER === '1';
+let piDefaultProvider = process.env.PI_PROVIDER || '';
+let piDefaultModel = process.env.PI_MODEL || '';
 let loginInFlight = false;
 const terminalClients = new Set();
 const deviceUi = new DeviceUi();
@@ -45,6 +48,12 @@ function loadDeviceState() {
     if (parsed && typeof parsed.browserEnabled === 'boolean') {
       browserEnabled = parsed.browserEnabled;
     }
+    if (parsed && typeof parsed.piDefaultProvider === 'string' && parsed.piDefaultProvider) {
+      piDefaultProvider = parsed.piDefaultProvider;
+    }
+    if (parsed && typeof parsed.piDefaultModel === 'string' && parsed.piDefaultModel) {
+      piDefaultModel = parsed.piDefaultModel;
+    }
   } catch {
     // No saved device state yet.
   }
@@ -58,9 +67,26 @@ function saveDeviceState() {
       loginSecret: deviceLoginSecret,
       authProvider: deviceAuthProvider,
       browserEnabled,
+      piDefaultProvider,
+      piDefaultModel,
     }, null, 2)}\n`,
     'utf8',
   );
+}
+
+function refreshPiSettingsState() {
+  try {
+    const raw = fs.readFileSync(PI_SETTINGS_PATH, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.defaultProvider === 'string' && parsed.defaultProvider) {
+      piDefaultProvider = parsed.defaultProvider;
+    }
+    if (parsed && typeof parsed.defaultModel === 'string' && parsed.defaultModel) {
+      piDefaultModel = parsed.defaultModel;
+    }
+  } catch {
+    // No saved Pi settings yet.
+  }
 }
 
 function safeResolve(base, rel = '') {
@@ -141,6 +167,14 @@ function htmlPage() {
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
+      </div>
+      <div class="path-row compact">
+        <span>model:</span>
+        <code id="pi-model"></code>
+      </div>
+      <div class="path-row compact">
+        <span>provider:</span>
+        <code id="pi-provider"></code>
       </div>
     </div>
     <div class="status-group">
@@ -498,6 +532,8 @@ function createTerminalSocket(ws) {
 async function main() {
   ensureRoot();
   loadDeviceState();
+  refreshPiSettingsState();
+  saveDeviceState();
   deviceUi.setStatus(deviceLoginSecret ? `Login staged for ${deviceAuthProvider}` : `Ready for ${deviceAuthProvider}`);
   startPiSession();
   attachStdinMirror();
@@ -542,11 +578,15 @@ async function main() {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/config') {
+      refreshPiSettingsState();
+      saveDeviceState();
       return sendJson(res, 200, {
         workspace: ROOT,
         piCommand: PI_COMMAND,
         piArgs: PI_ARGS,
         piCwd: PI_CWD,
+        piDefaultProvider,
+        piDefaultModel,
       });
     }
 

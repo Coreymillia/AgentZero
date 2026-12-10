@@ -2,6 +2,8 @@
   const statusEl = document.getElementById('status');
   const followBtn = document.getElementById('follow-live');
   const workspaceEl = document.getElementById('workspace');
+  const modelEl = document.getElementById('pi-model');
+  const providerEl = document.getElementById('pi-provider');
   const mirrorUrlEl = document.getElementById('mirror-url');
   const termEl = document.getElementById('terminal');
 
@@ -93,8 +95,9 @@
   }
 
   term.attachCustomKeyEventHandler((ev) => {
-    if (followLive) return true;
     if (ev.type !== 'keydown') return true;
+
+    if (followLive) return true;
 
     switch (ev.key) {
       case 'ArrowUp':
@@ -143,6 +146,8 @@
     const res = await fetch('/api/config');
     const cfg = await res.json();
     workspaceEl.textContent = cfg.workspace;
+    if (modelEl) modelEl.textContent = cfg.piDefaultModel || 'unknown';
+    if (providerEl) providerEl.textContent = cfg.piDefaultProvider || 'unknown';
   }
 
   followBtn.addEventListener('click', () => {

@@ -3,12 +3,16 @@
   "version": "0.1.0",
   "app_name": "AgentZero",
   "bin_name": "agentzero",
-  "description": "WebUI wrapper around Pi with terminal access and file transfer",
+  "description": "Device-first CardputerZero app for the Pi coding agent with terminal access, browser mirroring, and file transfer",
   "store": {
-    "summary": "A simple Pi WebUI with terminal and file transfer",
-    "description": "AgentZero starts a bundled Pi and browser mirror immediately, shares the same live session between terminal and browser, and adds simple file upload and download support for a workspace on the device.",
+    "summary": "Device-first Pi coding agent with terminal, browser mirror, and file transfer",
+    "description": "AgentZero is a device-first CardputerZero app for the Pi coding agent. It starts a bundled Pi session on the device, mirrors the same live session in the browser, and provides simple file upload and download support for a workspace on the device.",
     "categories": ["Development", "AI"],
-    "screenshots": ["screenshots/webui.png"],
+    "screenshots": [
+      "screenshots/agentzero-device-ui.png",
+      "screenshots/agentzero-browser-mirror.png",
+      "screenshots/agentzero-model-selection.png"
+    ],
     "icon": "packaging/icon.png",
     "license": "MIT",
     "source_repo": "https://github.com/Coreymillia/AgentZero",
