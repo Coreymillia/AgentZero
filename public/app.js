@@ -5,9 +5,10 @@
   const modelEl = document.getElementById('pi-model');
   const providerEl = document.getElementById('pi-provider');
   const mirrorUrlEl = document.getElementById('mirror-url');
-  const transcriptViewport = document.getElementById('transcriptViewport');
-  const transcriptContent = document.getElementById('transcriptContent');
-  const transcriptEmpty = document.getElementById('transcriptEmpty');
+  const commandlineViewport = document.getElementById('commandlineViewport');
+  const commandlineContent = document.getElementById('commandlineContent');
+  const commandInputForm = document.getElementById('commandInputForm');
+  const commandInput = document.getElementById('commandInput');
   const modeHintEl = document.getElementById('modeHint');
 
   if (mirrorUrlEl) {
@@ -17,34 +18,8 @@
 
   let socket = null;
   let paused = false;
-  let scrollDirection = 1; // 1 = down, -1 = up
-  let scrollSpeed = 1; // 1..10
-  let serverStateApplied = false;
-  let lastMessagesSignature = '';
-  let lastFrameTime = 0;
-  let animationFrameId = null;
-
-  function getViewport() {
-    return transcriptViewport;
-  }
-
-  function getMaxScroll(viewport = getViewport()) {
-    if (!viewport) return 0;
-    return Math.max(0, viewport.scrollHeight - viewport.clientHeight);
-  }
-
-  function updateFollowButton() {
-    if (!followBtn) return;
-    followBtn.textContent = paused ? 'Resume' : 'Pause';
-    followBtn.dataset.mode = paused ? 'pause' : 'live';
-    followBtn.setAttribute('aria-pressed', String(paused));
-  }
-
-  function updateModeHint() {
-    if (!modeHintEl) return;
-    const directionLabel = scrollDirection > 0 ? '↓' : '↑';
-    modeHintEl.textContent = `${paused ? 'Paused' : 'Live'} ${directionLabel} · x${scrollSpeed}`;
-  }
+  let lastRendered = '';
+  let refreshAfterSendTimers = [];
 
   function setStatus(text, state = '') {
     if (!statusEl) return;
@@ -52,79 +27,44 @@
     statusEl.dataset.state = state;
   }
 
-  function setPaused(nextPaused, { fromServer = false } = {}) {
+  function setFollowMode(nextPaused) {
     paused = Boolean(nextPaused);
-    if (!fromServer) {
-      serverStateApplied = true;
+    if (followBtn) {
+      followBtn.textContent = paused ? 'Resume' : 'Pause';
+      followBtn.dataset.mode = paused ? 'pause' : 'live';
+      followBtn.setAttribute('aria-pressed', String(paused));
     }
-    updateFollowButton();
     updateModeHint();
     if (!paused) {
-      snapToEdge();
+      scrollToBottom();
     }
   }
 
-  function setDirection(nextDirection) {
-    scrollDirection = nextDirection >= 0 ? 1 : -1;
-    updateModeHint();
-    if (!paused) {
-      snapToEdge();
-    }
+  function updateModeHint(deviceStatus = '') {
+    if (!modeHintEl) return;
+    modeHintEl.textContent = paused
+      ? `Paused${deviceStatus ? ` · ${deviceStatus}` : ''}`
+      : deviceStatus || 'Live';
   }
 
-  function cycleSpeed() {
-    scrollSpeed = scrollSpeed >= 10 ? 1 : scrollSpeed + 1;
-    updateModeHint();
+  function getViewport() {
+    return commandlineViewport;
   }
 
-  function togglePause() {
-    setPaused(!paused);
+  function getMaxScroll(viewport = getViewport()) {
+    if (!viewport) return 0;
+    return Math.max(0, viewport.scrollHeight - viewport.clientHeight);
   }
 
-  function snapToEdge() {
+  function scrollToBottom() {
     const viewport = getViewport();
     if (!viewport) return;
-    viewport.scrollTop = scrollDirection > 0 ? getMaxScroll(viewport) : 0;
+    viewport.scrollTop = getMaxScroll(viewport);
   }
 
-  function buildTranscriptEntries(messages) {
-    if (!transcriptContent) return;
-    transcriptContent.innerHTML = '';
-
-    if (!Array.isArray(messages) || messages.length === 0) {
-      if (transcriptEmpty) {
-        transcriptEmpty.hidden = false;
-      }
-      transcriptContent.appendChild(transcriptEmpty);
-      return;
-    }
-
-    if (transcriptEmpty) {
-      transcriptEmpty.hidden = true;
-    }
-
-    for (const message of messages) {
-      const entry = document.createElement('div');
-      entry.className = `transcript-entry transcript-entry-${message.kind === 'user' ? 'user' : 'output'}`;
-
-      const label = document.createElement('div');
-      label.className = 'transcript-label';
-      label.textContent = message.kind === 'user' ? 'You' : 'AgentZero';
-
-      const body = document.createElement('div');
-      body.className = 'transcript-body';
-      body.textContent = message?.text != null ? String(message.text) : '';
-
-      entry.appendChild(label);
-      entry.appendChild(body);
-      transcriptContent.appendChild(entry);
-    }
-  }
-
-  function restoreScrollAfterRender(oldTop, oldMaxScroll) {
+  function restoreScroll(oldTop, oldMaxScroll) {
     const viewport = getViewport();
     if (!viewport) return;
-
     if (paused) {
       const nextMaxScroll = getMaxScroll(viewport);
       if (oldMaxScroll > 0 && nextMaxScroll > 0) {
@@ -135,64 +75,130 @@
       }
       return;
     }
-
-    snapToEdge();
+    scrollToBottom();
   }
 
-  function getMessagesFromState(payload) {
-    if (!payload || typeof payload !== 'object') return [];
-    if (Array.isArray(payload.allMessages)) return payload.allMessages;
-    if (Array.isArray(payload.messages)) return payload.messages;
-    return [];
+  function extractRendered(payload) {
+    if (!payload || typeof payload !== 'object') {
+      return '';
+    }
+    if (typeof payload.rendered === 'string') {
+      return payload.rendered;
+    }
+    if (payload.ui && typeof payload.ui.rendered === 'string') {
+      return payload.ui.rendered;
+    }
+    return '';
   }
 
-  function renderState(payload) {
-    const messages = getMessagesFromState(payload);
-    const signature = JSON.stringify(
-      messages.map((message) => [message?.kind || '', message?.text || '']),
-    );
+  function extractDeviceStatus(payload) {
+    if (!payload || typeof payload !== 'object') return '';
+    if (typeof payload.status === 'string' && payload.status.trim()) {
+      return payload.status.trim();
+    }
+    if (payload.ui && typeof payload.ui.status === 'string' && payload.ui.status.trim()) {
+      return payload.ui.status.trim();
+    }
+    return '';
+  }
 
-    const viewport = getViewport();
-    const oldTop = viewport ? viewport.scrollTop : 0;
-    const oldMaxScroll = getMaxScroll(viewport);
+  function syncBrowserInput(payload) {
+    if (!commandInput) return;
+    const ui = payload?.ui && typeof payload.ui === 'object' ? payload.ui : null;
+    const deviceInputText = typeof ui?.inputText === 'string' ? ui.inputText : '';
+    const devicePlaceholder = typeof ui?.inputPlaceholder === 'string' ? ui.inputPlaceholder : '';
+    const deviceMode = typeof ui?.mode === 'string' ? ui.mode : '';
 
-    if (signature !== lastMessagesSignature) {
-      buildTranscriptEntries(messages);
-      lastMessagesSignature = signature;
-      restoreScrollAfterRender(oldTop, oldMaxScroll);
+    if (document.activeElement !== commandInput) {
+      commandInput.value = deviceInputText;
     }
 
-    if (!serverStateApplied && payload && typeof payload.followLive === 'boolean') {
-      paused = !payload.followLive;
-      updateFollowButton();
-      updateModeHint();
-      serverStateApplied = true;
+    if (devicePlaceholder) {
+      commandInput.placeholder = devicePlaceholder;
+    } else if (deviceMode === 'login') {
+      commandInput.placeholder = 'Type your API key...';
+    } else {
+      commandInput.placeholder = 'Type a command for the device...';
     }
   }
 
-  function tick(timestamp) {
-    if (!lastFrameTime) {
-      lastFrameTime = timestamp;
-    }
-    const deltaMs = timestamp - lastFrameTime;
-    lastFrameTime = timestamp;
+  function renderCommandLine(payload) {
+    const rendered = extractRendered(payload);
+    const deviceStatus = extractDeviceStatus(payload);
 
-    if (!paused) {
+    if (rendered !== lastRendered && commandlineContent) {
       const viewport = getViewport();
-      if (viewport) {
-        const maxScroll = getMaxScroll(viewport);
-        const pixelsPerSecond = 20 + scrollSpeed * 14;
-        const delta = (pixelsPerSecond * deltaMs) / 1000;
+      const oldTop = viewport ? viewport.scrollTop : 0;
+      const oldMaxScroll = getMaxScroll(viewport);
 
-        if (scrollDirection > 0) {
-          viewport.scrollTop = Math.min(maxScroll, viewport.scrollTop + delta);
-        } else {
-          viewport.scrollTop = Math.max(0, viewport.scrollTop - delta);
-        }
-      }
+      lastRendered = rendered;
+      commandlineContent.textContent = rendered || 'Waiting for device output…';
+      commandlineContent.classList.toggle('commandline-empty', !rendered);
+      restoreScroll(oldTop, oldMaxScroll);
     }
 
-    animationFrameId = window.requestAnimationFrame(tick);
+    syncBrowserInput(payload);
+    updateModeHint(deviceStatus);
+  }
+
+  function applyConfig(cfg) {
+    if (workspaceEl) workspaceEl.textContent = cfg?.workspace || '';
+    if (modelEl) modelEl.textContent = cfg?.piDefaultModel || 'unknown';
+    if (providerEl) providerEl.textContent = cfg?.piDefaultProvider || 'unknown';
+  }
+
+  function loadConfig() {
+    return fetch('/api/config')
+      .then((res) => res.json())
+      .then(applyConfig)
+      .catch(() => {});
+  }
+
+  function loadDeviceUi() {
+    return fetch('/api/device-ui')
+      .then((res) => res.json())
+      .then((payload) => {
+        renderCommandLine(payload);
+      })
+      .catch(() => {});
+  }
+
+  function clearScheduledRefreshes() {
+    for (const timer of refreshAfterSendTimers) {
+      window.clearTimeout(timer);
+    }
+    refreshAfterSendTimers = [];
+  }
+
+  function scheduleDeviceRefresh() {
+    clearScheduledRefreshes();
+    for (const delay of [80, 240, 520]) {
+      refreshAfterSendTimers.push(
+        window.setTimeout(() => {
+          loadDeviceUi().catch(() => {});
+        }, delay),
+      );
+    }
+  }
+
+  function sendBrowserInput(data, { refresh = false } = {}) {
+    const text = String(data || '');
+    if (!text) {
+      return false;
+    }
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      setStatus('Not connected', 'warn');
+      return false;
+    }
+    socket.send(JSON.stringify({ type: 'input', data: text }));
+    if (refresh) {
+      scheduleDeviceRefresh();
+    }
+    return true;
+  }
+
+  function sendBrowserCommand() {
+    return sendBrowserInput('\r', { refresh: true });
   }
 
   function connect() {
@@ -201,6 +207,7 @@
 
     socket.addEventListener('open', () => {
       setStatus('Connected', 'ok');
+      loadDeviceUi().catch(() => {});
     });
 
     socket.addEventListener('message', (event) => {
@@ -212,7 +219,7 @@
       }
 
       if (msg.type === 'state') {
-        renderState(msg.payload || {});
+        renderCommandLine(msg.payload || {});
       }
     });
 
@@ -226,19 +233,69 @@
     });
   }
 
-  function loadConfig() {
-    return fetch('/api/config')
-      .then((res) => res.json())
-      .then((cfg) => {
-        if (workspaceEl) workspaceEl.textContent = cfg.workspace || '';
-        if (modelEl) modelEl.textContent = cfg.piDefaultModel || 'unknown';
-        if (providerEl) providerEl.textContent = cfg.piDefaultProvider || 'unknown';
-      })
-      .catch(() => {});
+  if (followBtn) {
+    followBtn.addEventListener('click', () => {
+      setFollowMode(!paused);
+    });
   }
 
-  if (followBtn) {
-    followBtn.addEventListener('click', () => togglePause());
+  if (commandInputForm) {
+    commandInputForm.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      if (sendBrowserCommand()) {
+        if (commandInput) {
+          commandInput.value = '';
+          commandInput.focus();
+        }
+      }
+    });
+  }
+
+  if (commandInput) {
+    commandInput.addEventListener('keydown', (ev) => {
+      if (ev.defaultPrevented) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+
+      const keyMap = {
+        ArrowUp: '\u001b[A',
+        ArrowDown: '\u001b[B',
+        ArrowRight: '\u001b[C',
+        ArrowLeft: '\u001b[D',
+        Home: '\u001b[H',
+        End: '\u001b[F',
+        PageUp: '\u001b[5~',
+        PageDown: '\u001b[6~',
+        Escape: '\u001b',
+        Tab: '\t',
+        Backspace: '\u007f',
+        Delete: '\u001b[3~',
+      };
+
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (sendBrowserCommand()) {
+          commandInput.value = '';
+          commandInput.focus();
+        }
+        return;
+      }
+
+      const seq = keyMap[ev.key];
+      if (seq) {
+        ev.preventDefault();
+        sendBrowserInput(seq);
+        return;
+      }
+
+      if (ev.key.length === 1) {
+        // Let the character appear locally, then mirror it to the shared shell.
+        window.requestAnimationFrame(() => {
+          if (commandInput && document.activeElement === commandInput) {
+            sendBrowserInput(ev.key);
+          }
+        });
+      }
+    });
   }
 
   window.addEventListener('keydown', (ev) => {
@@ -249,38 +306,65 @@
       return;
     }
 
+    const viewport = getViewport();
+    if (!viewport) return;
+
+    if (ev.key === ' ') {
+      setFollowMode(!paused);
+      ev.preventDefault();
+      return;
+    }
+
     if (ev.key === 'ArrowUp') {
-      setDirection(-1);
+      setFollowMode(true);
+      viewport.scrollTop = Math.max(0, viewport.scrollTop - 20);
       ev.preventDefault();
       return;
     }
     if (ev.key === 'ArrowDown') {
-      setDirection(1);
+      setFollowMode(true);
+      viewport.scrollTop = Math.min(getMaxScroll(viewport), viewport.scrollTop + 20);
       ev.preventDefault();
       return;
     }
-    if (ev.key === ' ' || ev.key === 'Spacebar') {
-      togglePause();
+    if (ev.key === 'PageUp') {
+      setFollowMode(true);
+      viewport.scrollTop = Math.max(0, viewport.scrollTop - viewport.clientHeight);
       ev.preventDefault();
       return;
     }
-    if (ev.key === '+' || ev.key === '=' || ev.key === 'Add') {
-      cycleSpeed();
+    if (ev.key === 'PageDown') {
+      setFollowMode(true);
+      viewport.scrollTop = Math.min(getMaxScroll(viewport), viewport.scrollTop + viewport.clientHeight);
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Home') {
+      setFollowMode(true);
+      viewport.scrollTop = 0;
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'End') {
+      setFollowMode(false);
+      scrollToBottom();
       ev.preventDefault();
     }
   }, { passive: false });
 
-  if (transcriptViewport) {
-    transcriptViewport.addEventListener('wheel', () => {
+  if (commandlineViewport) {
+    commandlineViewport.addEventListener('wheel', () => {
       if (!paused) {
-        setPaused(true);
+        setFollowMode(true);
       }
     }, { passive: true });
   }
 
-  updateFollowButton();
   updateModeHint();
   loadConfig();
+  loadDeviceUi();
   connect();
-  animationFrameId = window.requestAnimationFrame(tick);
+  if (commandInput) {
+    window.setTimeout(() => commandInput.focus(), 0);
+  }
 })();

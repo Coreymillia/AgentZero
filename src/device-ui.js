@@ -114,6 +114,7 @@ class DeviceUi {
         message_end: end,
         duration_ms: this.renderDelayMs,
       },
+      rendered: this.rendered,
       messages: this.getVisibleMessages(limit),
       allMessages: this.messages.slice(),
     };

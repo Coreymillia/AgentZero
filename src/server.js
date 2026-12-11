@@ -195,7 +195,7 @@ function htmlPage() {
   <header class="topbar">
     <div class="title-block">
       <h1>AgentZero</h1>
-      <p>Transcript mirror · wrap + follow-live</p>
+      <p>Browser command line mirror · refresh safe</p>
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
@@ -215,23 +215,33 @@ function htmlPage() {
     </div>
   </header>
   <div class="browser-banner">
-    <span>Hotkeys:</span>
-    <span>↑/↓ direction</span>
-    <span>Space pause</span>
-    <span>+ speed</span>
+    <span>Read-only mirror:</span>
     <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
-    <span class="banner-note">Text wraps inside the transcript pane.</span>
+    <span class="banner-note">Refresh the page to rehydrate the current device screen.</span>
   </div>
   <main class="layout">
-    <section class="panel transcript-panel">
+    <section class="panel commandline-panel">
       <div class="panel-header">
-        <h2>Transcript</h2>
-        <div class="hint" id="modeHint">Live ↓ · x1</div>
+        <h2>Command Line</h2>
+        <div class="hint" id="modeHint">Live</div>
       </div>
-      <div class="transcript-viewport" id="transcriptViewport">
-        <div class="transcript-content" id="transcriptContent">
-          <div class="transcript-empty" id="transcriptEmpty">Waiting for messages…</div>
-        </div>
+      <div class="commandline-viewport" id="commandlineViewport">
+        <pre class="commandline-content commandline-empty" id="commandlineContent">Waiting for device output…</pre>
+      </div>
+      <div class="commandline-controls">
+        <form class="commandline-form" id="commandInputForm">
+          <input
+            class="commandline-input"
+            id="commandInput"
+            type="text"
+            placeholder="Type a command for the device..."
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+          <button class="commandline-send" id="commandSendBtn" type="submit">Send</button>
+        </form>
+        <div class="commandline-note">Browser commands go to the same device session and stay independent of the hardware keyboard.</div>
       </div>
     </section>
   </main>
