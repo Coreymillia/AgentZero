@@ -30,7 +30,7 @@ let piDefaultModel = process.env.PI_MODEL || '';
 let loginInFlight = false;
 let updateInFlight = false;
 const terminalClients = new Set();
-const deviceUi = new DeviceUi({ onChange: () => broadcastDeviceState() });
+const deviceUi = new DeviceUi();
 const TERMINAL_COLS = 34;
 const TERMINAL_ROWS = 32;
 
@@ -189,13 +189,14 @@ function htmlPage() {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AgentZero</title>
+  <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="title-block">
       <h1>AgentZero</h1>
-      <p>Browser command line mirror · refresh safe</p>
+      <p>Live terminal viewport · no refresh needed</p>
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
@@ -215,36 +216,21 @@ function htmlPage() {
     </div>
   </header>
   <div class="browser-banner">
-    <span>Read-only mirror:</span>
+    <span>Live browser terminal:</span>
     <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
-    <span class="banner-note">Refresh the page to rehydrate the current device screen.</span>
+    <span class="banner-note">Browser input goes to the shared session; hardware input stays independent.</span>
   </div>
   <main class="layout">
-    <section class="panel commandline-panel">
+    <section class="panel terminal-panel">
       <div class="panel-header">
-        <h2>Command Line</h2>
+        <h2>Terminal</h2>
         <div class="hint" id="modeHint">Live</div>
       </div>
-      <div class="commandline-viewport" id="commandlineViewport">
-        <pre class="commandline-content commandline-empty" id="commandlineContent">Waiting for device output…</pre>
-      </div>
-      <div class="commandline-controls">
-        <form class="commandline-form" id="commandInputForm">
-          <input
-            class="commandline-input"
-            id="commandInput"
-            type="text"
-            placeholder="Type a command for the device..."
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-          />
-          <button class="commandline-send" id="commandSendBtn" type="submit">Send</button>
-        </form>
-        <div class="commandline-note">Browser commands go to the same device session and stay independent of the hardware keyboard.</div>
-      </div>
+      <div id="terminal" aria-label="AgentZero terminal viewport"></div>
     </section>
   </main>
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/xterm-addon-fit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -337,15 +323,6 @@ function stripTerminalNoise(text) {
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .replace(/\x1B[@-_]/g, '');
-}
-
-function broadcastDeviceState() {
-  const message = JSON.stringify({ type: 'state', payload: deviceUi.snapshot() });
-  for (const ws of terminalClients) {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(message);
-    }
-  }
 }
 
 function writeTerminalOutput(data) {
@@ -526,7 +503,7 @@ async function completeLogin(provider, secret) {
   }
 }
 
-function handleDeviceInput(data) {
+function handleDeviceInput(data, source = 'hardware') {
   const text = data == null ? '' : String(data);
   if (!text || !sharedShell) {
     return;
@@ -534,11 +511,11 @@ function handleDeviceInput(data) {
 
   let forwarded = '';
   for (const ch of text) {
-    if (ch === '\u0002') {
+    if (source === 'hardware' && ch === '\u0002') {
       toggleBrowserHelper();
       continue;
     }
-    if (ch === '\u0015') {
+    if (source === 'hardware' && ch === '\u0015') {
       runAgentZeroUpdate(['--check']).catch((err) => {
         deviceUi.appendOutput(`[update] ${err.message}`);
         deviceUi.setStatus('AgentZero update failed');
@@ -618,8 +595,6 @@ function createTerminalSocket(ws) {
   if (terminalBuffer) {
     ws.send(JSON.stringify({ type: 'output', data: terminalBuffer }));
   }
-  ws.send(JSON.stringify({ type: 'state', payload: deviceUi.snapshot() }));
-
   if (!sharedShell) {
     startPiSession();
   }
@@ -628,7 +603,7 @@ function createTerminalSocket(ws) {
     try {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'input' && typeof msg.data === 'string') {
-        handleDeviceInput(msg.data);
+        handleDeviceInput(msg.data, 'browser');
       } else if (msg.type === 'resize') {
         const cols = Math.max(20, Math.min(TERMINAL_COLS, Number(msg.cols) || TERMINAL_COLS));
         const rows = Math.max(5, Number(msg.rows) || TERMINAL_ROWS);

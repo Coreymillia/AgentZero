@@ -1,6 +1,6 @@
 {
   "package_name": "agentzero",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "app_name": "AgentZero",
   "bin_name": "agentzero",
   "description": "Device-first CardputerZero app for the Pi coding agent with terminal access, browser mirroring, and file transfer",
