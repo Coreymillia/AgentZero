@@ -17,6 +17,7 @@ const PI_CWD = path.resolve(process.env.PI_CWD || ROOT);
 const TERMINAL_BUFFER_LIMIT = 64 * 1024;
 const DEVICE_STATE_PATH = path.join(ROOT, '.agentzero', 'device-state.json');
 const PI_SETTINGS_PATH = path.join(process.env.HOME || process.cwd(), '.pi', 'agent', 'settings.json');
+const AGENTZERO_UPDATE_COMMAND = process.env.AGENTZERO_UPDATE_COMMAND || '/usr/share/APPLaunch/bin/agentzero-update';
 let sharedShell = null;
 let terminalBuffer = '';
 let deviceInputBuffer = '';
@@ -27,8 +28,40 @@ let browserEnabled = process.env.AGENTZERO_BROWSER === '1';
 let piDefaultProvider = process.env.PI_PROVIDER || '';
 let piDefaultModel = process.env.PI_MODEL || '';
 let loginInFlight = false;
+let updateInFlight = false;
 const terminalClients = new Set();
-const deviceUi = new DeviceUi();
+const deviceUi = new DeviceUi({ onChange: () => broadcastDeviceState() });
+const TERMINAL_COLS = 34;
+const TERMINAL_ROWS = 32;
+
+function logAgentZero(message) {
+  const line = `[agentzero] ${message}`;
+  if (process.stderr.writable) {
+    process.stderr.write(`${line}\n`);
+  }
+}
+
+process.on('uncaughtException', (err) => {
+  logAgentZero(`uncaughtException: ${err.stack || err.message}`);
+  process.exitCode = 1;
+});
+
+process.on('unhandledRejection', (reason) => {
+  const text = reason instanceof Error ? (reason.stack || reason.message) : String(reason);
+  logAgentZero(`unhandledRejection: ${text}`);
+  process.exitCode = 1;
+});
+
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) {
+  process.on(signal, () => {
+    logAgentZero(`received ${signal}`);
+    process.exit(code);
+  });
+}
+
+process.on('exit', (code) => {
+  logAgentZero(`exit ${code}`);
+});
 
 function ensureRoot() {
   fs.mkdirSync(ROOT, { recursive: true });
@@ -156,14 +189,13 @@ function htmlPage() {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AgentZero</title>
-  <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/app.css" />
 </head>
 <body>
   <header class="topbar">
     <div class="title-block">
       <h1>AgentZero</h1>
-      <p>AgentZero terminal + browser helper</p>
+      <p>Transcript mirror · wrap + follow-live</p>
       <div class="path-row compact">
         <span>cwd:</span>
         <code id="workspace"></code>
@@ -178,26 +210,31 @@ function htmlPage() {
       </div>
     </div>
     <div class="status-group">
-      <button id="follow-live" class="follow-btn" type="button">Follow Live</button>
+      <button id="follow-live" class="follow-btn" type="button" aria-pressed="false">Pause</button>
       <div id="status" class="status">Connecting…</div>
     </div>
   </header>
   <div class="browser-banner">
-    <span>Optional browser helper:</span>
+    <span>Hotkeys:</span>
+    <span>↑/↓ direction</span>
+    <span>Space pause</span>
+    <span>+ speed</span>
     <a id="mirror-url" href="#" target="_blank" rel="noreferrer"></a>
-    <span class="banner-note">Pi is already running in the shared session.</span>
+    <span class="banner-note">Text wraps inside the transcript pane.</span>
   </div>
   <main class="layout">
-    <section class="panel terminal-panel">
+    <section class="panel transcript-panel">
       <div class="panel-header">
-        <h2>Terminal</h2>
-        <div class="hint">Pi starts automatically; browser is optional</div>
+        <h2>Transcript</h2>
+        <div class="hint" id="modeHint">Live ↓ · x1</div>
       </div>
-      <div id="terminal"></div>
+      <div class="transcript-viewport" id="transcriptViewport">
+        <div class="transcript-content" id="transcriptContent">
+          <div class="transcript-empty" id="transcriptEmpty">Waiting for messages…</div>
+        </div>
+      </div>
     </section>
   </main>
-  <script src="/vendor/xterm.js"></script>
-  <script src="/vendor/xterm-addon-fit.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -283,9 +320,30 @@ function broadcastTerminal(payload) {
   }
 }
 
+function stripTerminalNoise(text) {
+  return String(text)
+    .replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1B\][^\x07]*(?:\x07|\x1B\\)/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .replace(/\x1B[@-_]/g, '');
+}
+
+function broadcastDeviceState() {
+  const message = JSON.stringify({ type: 'state', payload: deviceUi.snapshot() });
+  for (const ws of terminalClients) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(message);
+    }
+  }
+}
+
 function writeTerminalOutput(data) {
   appendTerminalBuffer(data);
-  deviceUi.appendOutput(data);
+  const clean = stripTerminalNoise(data);
+  if (clean.trim()) {
+    deviceUi.appendOutput(clean);
+  }
   if (process.stdout.writable) {
     process.stdout.write(data);
   }
@@ -360,14 +418,52 @@ function toggleBrowserHelper() {
   deviceUi.setStatus(`Browser helper ${state}`);
 }
 
+async function runAgentZeroUpdate(args = ['--check']) {
+  return new Promise((resolve) => {
+    if (updateInFlight) {
+      resolve({ exitCode: 1, signal: null });
+      return;
+    }
+
+    updateInFlight = true;
+    deviceUi.setStatus('Checking AgentZero update');
+    deviceUi.appendOutput(`[update] Running ${AGENTZERO_UPDATE_COMMAND} ${args.join(' ')}...`);
+
+    try {
+      const updateShell = pty.spawn(AGENTZERO_UPDATE_COMMAND, args, {
+        name: 'xterm-256color',
+        cols: TERMINAL_COLS,
+        rows: TERMINAL_ROWS,
+        cwd: PI_CWD,
+        env: process.env,
+      });
+
+      updateShell.onData((data) => {
+        writeTerminalOutput(data);
+      });
+
+      updateShell.onExit(({ exitCode, signal }) => {
+        updateInFlight = false;
+        deviceUi.setStatus((exitCode ?? 1) === 0 ? 'AgentZero update check finished' : 'AgentZero update failed');
+        resolve({ exitCode, signal });
+      });
+    } catch (err) {
+      updateInFlight = false;
+      deviceUi.appendOutput(`[update] ${err.message}`);
+      deviceUi.setStatus('AgentZero update failed');
+      resolve({ exitCode: 1, signal: null });
+    }
+  });
+}
+
 async function runAuthLogin(provider, secret) {
   return new Promise((resolve) => {
     let finished = false;
     let secretSent = false;
     const authShell = pty.spawn(PI_COMMAND, ['auth', 'login', provider, '--api-key'], {
       name: 'xterm-256color',
-      cols: 120,
-      rows: 32,
+      cols: TERMINAL_COLS,
+      rows: TERMINAL_ROWS,
       cwd: PI_CWD,
       env: process.env,
     });
@@ -432,6 +528,13 @@ function handleDeviceInput(data) {
       toggleBrowserHelper();
       continue;
     }
+    if (ch === '\u0015') {
+      runAgentZeroUpdate(['--check']).catch((err) => {
+        deviceUi.appendOutput(`[update] ${err.message}`);
+        deviceUi.setStatus('AgentZero update failed');
+      });
+      continue;
+    }
     forwarded += ch;
   }
 
@@ -445,8 +548,8 @@ function startPiSession() {
   try {
     sharedShell = pty.spawn(PI_COMMAND, PI_ARGS, {
       name: 'xterm-256color',
-      cols: 120,
-      rows: 32,
+      cols: TERMINAL_COLS,
+      rows: TERMINAL_ROWS,
       cwd: PI_CWD,
       env: process.env,
     });
@@ -462,6 +565,7 @@ function startPiSession() {
   deviceUi.setStatus('Running');
   sharedShell.onData(writeTerminalOutput);
   sharedShell.onExit(({ exitCode, signal }) => {
+    logAgentZero(`Pi exited ${exitCode ?? 'unknown'}${signal ? ` signal ${signal}` : ''}`);
     const message = `\r\n[process exited: ${exitCode ?? 'unknown'}${signal ? `, signal ${signal}` : ''}]\r\n`;
     appendTerminalBuffer(message);
     deviceUi.appendOutput(message);
@@ -504,6 +608,7 @@ function createTerminalSocket(ws) {
   if (terminalBuffer) {
     ws.send(JSON.stringify({ type: 'output', data: terminalBuffer }));
   }
+  ws.send(JSON.stringify({ type: 'state', payload: deviceUi.snapshot() }));
 
   if (!sharedShell) {
     startPiSession();
@@ -515,8 +620,8 @@ function createTerminalSocket(ws) {
       if (msg.type === 'input' && typeof msg.data === 'string') {
         handleDeviceInput(msg.data);
       } else if (msg.type === 'resize') {
-        const cols = Math.max(20, Number(msg.cols) || 120);
-        const rows = Math.max(5, Number(msg.rows) || 32);
+        const cols = Math.max(20, Math.min(TERMINAL_COLS, Number(msg.cols) || TERMINAL_COLS));
+        const rows = Math.max(5, Number(msg.rows) || TERMINAL_ROWS);
         sharedShell?.resize(cols, rows);
       }
     } catch {
@@ -668,6 +773,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  logAgentZero(`main failed: ${err.stack || err.message}`);
   process.exit(1);
 });

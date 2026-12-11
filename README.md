@@ -34,6 +34,7 @@ fully ready.
   command menus.
 - `Ctrl + B` toggles the browser helper on or off on the device. The state is
   stored in `.agentzero/device-state.json`.
+- `Ctrl + U` checks for AgentZero updates with the bundled updater command.
 - Provider and model selection are handled by Pi itself; use `/login` first, then
   `/model` to choose the model you want to work with.
 

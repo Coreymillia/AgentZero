@@ -2,14 +2,20 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck disable=SC1091
+source "$ROOT_DIR/packaging/meta.env"
 APP_DIR="$STAGE$APP_INSTALL_DIR"
 RUNTIME_DIR="$APP_DIR/runtime"
 PI_BUILD_DIR="$ROOT_DIR/dist/pi-build/pi-binaries/linux-arm64"
 NODE_BUILD_DIR="$ROOT_DIR/dist/node-runtime/node"
-WRAPPER="$STAGE$INSTALL_PREFIX/bin/$PKG_NAME"
+UPDATE_DIR="$RUNTIME_DIR/update"
+BIN_DIR="$STAGE$INSTALL_PREFIX/bin"
+WRAPPER="$BIN_DIR/$PKG_NAME"
+UPDATE_WRAPPER="$BIN_DIR/agentzero-update"
 
 mkdir -p "$RUNTIME_DIR"
-mkdir -p "$STAGE$INSTALL_PREFIX/bin"
+mkdir -p "$BIN_DIR"
+mkdir -p "$UPDATE_DIR"
 cp "$ROOT_DIR/package.json" "$RUNTIME_DIR/"
 cp "$ROOT_DIR/package-lock.json" "$RUNTIME_DIR/"
 cp -a "$ROOT_DIR/src" "$RUNTIME_DIR/"
@@ -19,6 +25,19 @@ mkdir -p "$RUNTIME_DIR/node"
 cp -a "$NODE_BUILD_DIR"/. "$RUNTIME_DIR/node/"
 mkdir -p "$RUNTIME_DIR/pi"
 cp -a "$PI_BUILD_DIR"/. "$RUNTIME_DIR/pi/"
+cp "$ROOT_DIR/packaging/updater/update-manifest.json" "$UPDATE_DIR/update-manifest.json"
+cp "$ROOT_DIR/packaging/updater/RELEASE_NOTES.md" "$UPDATE_DIR/RELEASE_NOTES.md"
+cp "$ROOT_DIR/packaging/updater/agentzero-update.sh" "$UPDATE_DIR/agentzero-update.sh"
+chmod 0755 "$UPDATE_DIR/agentzero-update.sh"
+printf '%s\n' "$PKG_VERSION" > "$UPDATE_DIR/current-version.txt"
+chmod 0644 "$UPDATE_DIR/current-version.txt"
+
+cat > "$UPDATE_WRAPPER" <<EOF
+#!/usr/bin/env sh
+set -e
+exec /usr/share/APPLaunch/apps/$PKG_NAME/runtime/update/agentzero-update.sh "\$@"
+EOF
+chmod 0755 "$UPDATE_WRAPPER"
 
 mkdir -p "$APP_DIR/workspace"
 
