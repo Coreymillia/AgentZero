@@ -13,8 +13,8 @@
     mirrorUrlEl.href = location.origin;
   }
 
-  let deviceCols = 34;
-  let deviceRows = 32;
+  let deviceCols = 45;
+  let deviceRows = 10;
   const term = new Terminal({
     cols: deviceCols,
     rows: deviceRows,

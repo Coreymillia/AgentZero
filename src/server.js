@@ -7,6 +7,7 @@ const WebSocket = require('ws');
 const pty = require('node-pty');
 
 const { DeviceUi } = require('./device-ui');
+const { readSessionTranscript, renderTranscriptView, resolveActiveSession } = require('./transcript');
 
 const ROOT = path.resolve(process.env.AGENTZERO_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const PORT = Number(process.env.PORT || 3000);
@@ -16,6 +17,8 @@ const PI_CWD = path.resolve(process.env.PI_CWD || ROOT);
 
 const TERMINAL_BUFFER_LIMIT = 64 * 1024;
 const DEVICE_STATE_PATH = path.join(ROOT, '.agentzero', 'device-state.json');
+const SESSION_REPORT_PATH = path.join(ROOT, '.agentzero', 'active-session.json');
+const SESSION_REPORT_EXTENSION = path.join(__dirname, 'session-report.mjs');
 const PI_SETTINGS_PATH = path.join(process.env.HOME || process.cwd(), '.pi', 'agent', 'settings.json');
 const AGENTZERO_UPDATE_COMMAND = process.env.AGENTZERO_UPDATE_COMMAND || '/usr/share/APPLaunch/bin/agentzero-update';
 let sharedShell = null;
@@ -30,8 +33,32 @@ let loginInFlight = false;
 let updateInFlight = false;
 const terminalClients = new Set();
 const deviceUi = new DeviceUi();
-const TERMINAL_COLS = 34;
-const TERMINAL_ROWS = 32;
+function detectTerminalSize() {
+  const envCols = Number(process.env.AGENTZERO_TERMINAL_COLS);
+  const envRows = Number(process.env.AGENTZERO_TERMINAL_ROWS);
+  const stdoutCols = process.stdout.isTTY ? Number(process.stdout.columns) : 0;
+  const stdoutRows = process.stdout.isTTY ? Number(process.stdout.rows) : 0;
+  const cols = Number.isFinite(envCols) && envCols >= 20
+    ? Math.floor(envCols)
+    : (Number.isFinite(stdoutCols) && stdoutCols >= 20 ? Math.floor(stdoutCols) : 45);
+  const rows = Number.isFinite(envRows) && envRows >= 5
+    ? Math.floor(envRows)
+    : (Number.isFinite(stdoutRows) && stdoutRows >= 5 ? Math.floor(stdoutRows) : 10);
+  return { cols, rows };
+}
+
+const initialTerminalSize = detectTerminalSize();
+let TERMINAL_COLS = initialTerminalSize.cols;
+let TERMINAL_ROWS = initialTerminalSize.rows;
+let transcriptViewerActive = false;
+let transcriptLines = [];
+let transcriptScrollTop = 0;
+let transcriptFollowBottom = true;
+let transcriptSessionFile = '';
+let transcriptLastMtimeMs = -1;
+let transcriptLastSize = -1;
+let transcriptRefreshTimer = null;
+let transcriptKeyBuffer = '';
 
 function logAgentZero(message) {
   const line = `[agentzero] ${message}`;
@@ -350,7 +377,7 @@ function writeTerminalOutput(data) {
   if (clean.trim()) {
     deviceUi.appendOutput(clean);
   }
-  if (process.stdout.writable) {
+  if (process.stdout.writable && !transcriptViewerActive) {
     process.stdout.write(data);
   }
   broadcastTerminal({ type: 'output', data });
@@ -519,26 +546,254 @@ async function completeLogin(provider, secret) {
   }
 }
 
+function transcriptBodyHeight() {
+  return Math.max(1, TERMINAL_ROWS - 2);
+}
+
+function transcriptMaxTop() {
+  return Math.max(0, transcriptLines.length - transcriptBodyHeight());
+}
+
+function refreshTranscriptLines(force = false) {
+  const sessionFile = resolveActiveSession(SESSION_REPORT_PATH, PI_CWD);
+  if (!sessionFile) {
+    transcriptSessionFile = '';
+    transcriptLastMtimeMs = -1;
+    transcriptLastSize = -1;
+    transcriptLines = [{ text: 'No active Pi session found.', style: 'notice' }];
+    return true;
+  }
+  let stat;
+  try {
+    stat = fs.statSync(sessionFile);
+  } catch (err) {
+    transcriptSessionFile = sessionFile;
+    transcriptLastMtimeMs = -1;
+    transcriptLastSize = -1;
+    transcriptLines = [{ text: `Session not readable: ${err.message}`, style: 'error' }];
+    return true;
+  }
+  if (!force
+      && sessionFile === transcriptSessionFile
+      && stat.mtimeMs === transcriptLastMtimeMs
+      && stat.size === transcriptLastSize) {
+    return false;
+  }
+  transcriptSessionFile = sessionFile;
+  transcriptLastMtimeMs = stat.mtimeMs;
+  transcriptLastSize = stat.size;
+  try {
+    transcriptLines = readSessionTranscript(sessionFile, TERMINAL_COLS);
+    if (!transcriptLines.length) {
+      transcriptLines = [{ text: 'Session has no messages yet.', style: 'notice' }];
+    }
+  } catch (err) {
+    transcriptLines = [{ text: `Transcript error: ${err.message}`, style: 'error' }];
+  }
+  return true;
+}
+
+function renderTranscriptViewer(forceRefresh = false) {
+  if (!transcriptViewerActive) return;
+  if (forceRefresh) refreshTranscriptLines(false);
+  if (transcriptFollowBottom) {
+    transcriptScrollTop = transcriptMaxTop();
+  }
+  const view = renderTranscriptView({
+    lines: transcriptLines,
+    width: TERMINAL_COLS,
+    height: TERMINAL_ROWS,
+    scrollTop: transcriptScrollTop,
+  });
+  transcriptScrollTop = view.top;
+  transcriptFollowBottom = transcriptScrollTop >= view.maxTop;
+  if (process.stdout.writable) {
+    process.stdout.write(view.text);
+  }
+}
+
+function scrollTranscript(delta, page = false) {
+  if (!transcriptViewerActive) return;
+  const step = page ? Math.max(1, Math.floor(transcriptBodyHeight() / 2)) : 1;
+  const maxTop = transcriptMaxTop();
+  transcriptFollowBottom = false;
+  transcriptScrollTop = Math.max(0, Math.min(maxTop, transcriptScrollTop + (delta < 0 ? -step : step)));
+  if (transcriptScrollTop >= maxTop) transcriptFollowBottom = true;
+  renderTranscriptViewer(false);
+}
+
+function scrollTranscriptToTop() {
+  if (!transcriptViewerActive) return;
+  transcriptFollowBottom = false;
+  transcriptScrollTop = 0;
+  renderTranscriptViewer(false);
+}
+
+function scrollTranscriptToBottom() {
+  if (!transcriptViewerActive) return;
+  transcriptFollowBottom = true;
+  transcriptScrollTop = transcriptMaxTop();
+  renderTranscriptViewer(false);
+}
+
+function handleTranscriptKeySequence(sequence) {
+  const csi = sequence.match(/^\x1b\[([0-9;]*)([~A-Za-z])$/);
+  if (csi) {
+    const params = csi[1] ? csi[1].split(';').map(Number) : [];
+    const code = params[0];
+    const final = csi[2];
+    if (final === '~') {
+      if (code === 5) scrollTranscript(-1, true);
+      else if (code === 6) scrollTranscript(1, true);
+      else if (code === 1 || code === 7) scrollTranscriptToTop();
+      else if (code === 4 || code === 8) scrollTranscriptToBottom();
+    } else if (final === 'A') {
+      scrollTranscript(-1, false);
+    } else if (final === 'B') {
+      scrollTranscript(1, false);
+    } else if (final === 'H') {
+      scrollTranscriptToTop();
+    } else if (final === 'F') {
+      scrollTranscriptToBottom();
+    }
+    return;
+  }
+  if (sequence === '\x1bOA') scrollTranscript(-1, false);
+  else if (sequence === '\x1bOB') scrollTranscript(1, false);
+  else if (sequence === '\x1bOH') scrollTranscriptToTop();
+  else if (sequence === '\x1bOF') scrollTranscriptToBottom();
+}
+
+function handleTranscriptInput(text) {
+  const input = transcriptKeyBuffer + text;
+  transcriptKeyBuffer = '';
+  let index = 0;
+  while (index < input.length) {
+    const ch = input[index];
+    if (ch === '\x1b') {
+      if (input[index + 1] === '[') {
+        let end = index + 2;
+        while (end < input.length && !/[A-Za-z~]/.test(input[end])) end += 1;
+        if (end >= input.length) {
+          transcriptKeyBuffer = input.slice(index);
+          return;
+        }
+        handleTranscriptKeySequence(input.slice(index, end + 1));
+        index = end + 1;
+        continue;
+      }
+      if (input[index + 1] === 'O') {
+        if (index + 2 >= input.length) {
+          transcriptKeyBuffer = input.slice(index);
+          return;
+        }
+        handleTranscriptKeySequence(input.slice(index, index + 3));
+        index += 3;
+        continue;
+      }
+      closeTranscriptViewer();
+      return;
+    }
+    if (ch === '\u0011') {
+      closeTranscriptViewer();
+      return;
+    }
+    if (ch === 'k') scrollTranscript(-1, false);
+    else if (ch === 'j') scrollTranscript(1, false);
+    else if (ch === 'b') scrollTranscript(-1, true);
+    else if (ch === ' ') scrollTranscript(1, true);
+    else if (ch === 'g') scrollTranscriptToTop();
+    else if (ch === 'G') scrollTranscriptToBottom();
+    index += 1;
+  }
+}
+
+function forcePiRedraw() {
+  if (!sharedShell) return;
+  try {
+    sharedShell.resize(TERMINAL_COLS, TERMINAL_ROWS);
+  } catch {
+    // Ignore resize errors; the signal below is the fallback.
+  }
+  try {
+    process.kill(sharedShell.pid, 'SIGWINCH');
+  } catch {
+    // Pi may already have exited.
+  }
+}
+
+function openTranscriptViewer() {
+  if (transcriptViewerActive) return;
+  transcriptViewerActive = true;
+  transcriptKeyBuffer = '';
+  transcriptScrollTop = 0;
+  transcriptFollowBottom = true;
+  transcriptSessionFile = '';
+  transcriptLastMtimeMs = -1;
+  transcriptLastSize = -1;
+  refreshTranscriptLines(true);
+  renderTranscriptViewer(false);
+  if (transcriptRefreshTimer) clearInterval(transcriptRefreshTimer);
+  transcriptRefreshTimer = setInterval(() => {
+    if (!transcriptViewerActive) return;
+    if (refreshTranscriptLines(false)) renderTranscriptViewer(false);
+  }, 750);
+  if (typeof transcriptRefreshTimer.unref === 'function') transcriptRefreshTimer.unref();
+}
+
+function closeTranscriptViewer() {
+  if (!transcriptViewerActive) return;
+  transcriptViewerActive = false;
+  transcriptKeyBuffer = '';
+  if (transcriptRefreshTimer) {
+    clearInterval(transcriptRefreshTimer);
+    transcriptRefreshTimer = null;
+  }
+  if (process.stdout.writable) {
+    process.stdout.write('\x1b[0m');
+  }
+  forcePiRedraw();
+}
+
 function handleDeviceInput(data, source = 'hardware') {
   const text = data == null ? '' : String(data);
-  if (!text || !sharedShell) {
+  if (!text) {
+    return;
+  }
+  if (source === 'hardware' && transcriptViewerActive) {
+    handleTranscriptInput(text);
+    return;
+  }
+  if (!sharedShell) {
+    if (source === 'hardware' && text.includes('\u0011')) {
+      openTranscriptViewer();
+    }
     return;
   }
 
   let forwarded = '';
-  for (const ch of text) {
-    if (source === 'hardware' && ch === '\u0002') {
-      toggleBrowserHelper();
-      continue;
+  if (source === 'hardware') {
+    for (const ch of text) {
+      if (ch === '\u0011') {
+        forwarded = '';
+        openTranscriptViewer();
+        return;
+      }
+      if (ch === '\u0002') {
+        toggleBrowserHelper();
+        continue;
+      }
+      if (ch === '\u0015') {
+        runAgentZeroUpdate(['--check']).catch((err) => {
+          deviceUi.appendOutput(`[update] ${err.message}`);
+          deviceUi.setStatus('AgentZero update failed');
+        });
+        continue;
+      }
+      forwarded += ch;
     }
-    if (source === 'hardware' && ch === '\u0015') {
-      runAgentZeroUpdate(['--check']).catch((err) => {
-        deviceUi.appendOutput(`[update] ${err.message}`);
-        deviceUi.setStatus('AgentZero update failed');
-      });
-      continue;
-    }
-    forwarded += ch;
+  } else {
+    forwarded = text;
   }
 
   if (forwarded) {
@@ -548,13 +803,17 @@ function handleDeviceInput(data, source = 'hardware') {
 
 function startPiSession() {
   if (sharedShell) return sharedShell;
+  const piArgs = [...PI_ARGS];
+  if (fs.existsSync(SESSION_REPORT_EXTENSION)) {
+    piArgs.push('--extension', SESSION_REPORT_EXTENSION);
+  }
   try {
-    sharedShell = pty.spawn(PI_COMMAND, PI_ARGS, {
+    sharedShell = pty.spawn(PI_COMMAND, piArgs, {
       name: 'xterm-256color',
       cols: TERMINAL_COLS,
       rows: TERMINAL_ROWS,
       cwd: PI_CWD,
-      env: process.env,
+      env: { ...process.env, AGENTZERO_SESSION_REPORT: SESSION_REPORT_PATH },
     });
   } catch (err) {
     const message = `\r\n[failed to start ${PI_COMMAND}: ${err.message}]\r\n`;
@@ -757,6 +1016,7 @@ async function main() {
           `[AgentZero] Browser helper: ${mirrorUrl}`,
           '[AgentZero] Open this URL in any browser on the device or network.',
           '[AgentZero] Browser helper is enabled.',
+          '[AgentZero] Press Ctrl+Q to view the full session transcript.',
           '',
         ].join('\r\n')
       : [
@@ -764,6 +1024,7 @@ async function main() {
           '[AgentZero] Browser helper is disabled.',
           '[AgentZero] Press Ctrl+B in the terminal to toggle it on.',
           '[AgentZero] Pi is already running in the shared terminal session.',
+          '[AgentZero] Press Ctrl+Q to view the full session transcript.',
           '',
         ].join('\r\n');
     appendTerminalBuffer(notice);

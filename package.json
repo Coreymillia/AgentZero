@@ -9,7 +9,7 @@
     "build:pi": "bash scripts/build-pi.sh",
     "build:node": "bash scripts/build-node-runtime.sh",
     "vendor:webui": "bash scripts/vendor-webui.sh",
-    "check": "node --check src/server.js && node --check public/app.js",
+    "check": "node --check src/server.js && node --check src/transcript.js && node --check public/app.js",
     "postinstall": "npm run vendor:webui"
   },
   "dependencies": {

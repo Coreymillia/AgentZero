@@ -139,7 +139,7 @@ button {
 .terminal-panel {
   display: flex;
   flex-direction: column;
-  width: min(34ch, 100%);
+  width: min(46ch, 100%);
   min-width: 0;
   min-height: 0;
 }

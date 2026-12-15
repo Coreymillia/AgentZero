@@ -107,9 +107,11 @@ Card Pi draws with PIL to `/dev/fb*` and treats the screen as a real 320×170 la
   - Rendered as full-screen ANSI clear + home (`\x1b[2J\x1b[H`) every 16 ms.
 - `DeviceUi` is never mounted; `/api/device-ui` has no consumer. Mounting it on stdout alongside
   Pi's PTY output would corrupt both streams.
-- PTY geometry: server spawns Pi with `TERMINAL_COLS=34`, `TERMINAL_ROWS=32`.
-  Browser resize messages can change the shared Pi TTY geometry (cols clamped to 34, rows unbounded),
-  which can also change the device view.
+- PTY geometry: the server originally forced Pi to `34×32`, but the actual APPLaunch terminal TTY
+  on the device is `45×10` (`stty -F /dev/pts/0 size`). That mismatch clipped Pi's fullscreen screen
+  to the top 10 rows and made backscrolling lose content. The server now detects the terminal size
+  from stdout TTY (falling back to 45×10) and spawns Pi at that size; browser resize messages were
+  removed so the shared PTY stays at the device geometry.
 - Device-only keys currently intercepted in `handleDeviceInput`: `Ctrl+B` toggles browser helper,
   `Ctrl+U` runs AgentZero update check. Everything else goes to Pi.
 
@@ -167,5 +169,14 @@ Card Pi draws with PIL to `/dev/fb*` and treats the screen as a real 320×170 la
 
 Browser scrolling is fixed in source: mouse-wheel events over the terminal are translated to
 Pi's PageUp/PageDown keys while the fullscreen alternate screen is active, and the browser
-terminal is locked to the device's 34×32 PTY geometry so browser resizing can no longer change
-the device viewport. Device layout/backscroll cleanup remains open.
+terminal is locked to the device TTY geometry so browser resizing can no longer change the
+device viewport.
+
+Diagnostic on the device with a 120-line numbered response: Pi's session JSONL contained all 120
+lines. The device TTY is 45×10, so the earlier 34×32 PTY was clipping most rows; the server now
+detects 45×10 from stdout and the transcript viewer renders to the actual terminal height.
+A hybrid full-text transcript viewer was added on the device: `Ctrl+Q` opens a full-text ANSI pager
+rendering Pi's session JSONL (user, assistant, thinking, tool calls, tool results), with
+`Up`/`Down` line scrolling, `PgUp`/`PgDn` half-page scrolling, `Home`/`End` jumps, and
+`Ctrl+Q`/`Esc` returning to the live Pi screen. The Pi extension `src/session-report.mjs` reports
+the active session file; a newest-session-file fallback is used if no report exists.

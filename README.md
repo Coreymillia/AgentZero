@@ -23,7 +23,8 @@ prompt.
 
 AgentZero is device-first: use the CardputerZero UI for day-to-day work, and use
 the browser as a live mirror when you want a second view. The browser terminal is
-locked to the device's 34×32 PTY geometry; mouse-wheel scrolling over the browser
+locked to the device terminal's actual geometry (detected from the device TTY, e.g.
+45×10 under CardputerZero APPLaunch); mouse-wheel scrolling over the browser
 terminal scrolls Pi's fullscreen transcript by sending PageUp/PageDown to the
 shared session.
 
@@ -39,6 +40,9 @@ not be available through a given provider, so it is worth testing a few options.
   command menus.
 - `Ctrl + B` toggles the browser helper on or off on the device. The state is
   stored in `.agentzero/device-state.json`.
+- `Ctrl + Q` opens the full-text transcript viewer for the active Pi session.
+  `Up`/`Down` scroll one line, `PgUp`/`PgDn` scroll a half page, and `Home`/`End`
+  jump to the top/bottom. Press `Ctrl + Q` or `Esc` to return to the live Pi screen.
 - `Ctrl + U` checks for AgentZero updates with the bundled updater command.
 - Provider and model selection are handled by Pi itself; use `/login` first, then
   `/model` to choose the model you want to work with. In the model picker, press
