@@ -1,7 +1,7 @@
 {
   "name": "agentzero",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "WebUI wrapper around the Pi coding agent with terminal and file transfer",
   "scripts": {
     "start": "node src/server.js",
