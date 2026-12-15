@@ -81,6 +81,60 @@ http://localhost:3000
 
 If the session feels slow right after launch, give Pi a moment to warm up.
 
+## Browser authentication
+
+The browser UI is protected by a persistent token stored outside the workspace:
+
+```text
+~/.config/agentzero/browser-token
+```
+
+The token file is created automatically with mode `0600` inside a `0700`
+directory. It is separate from Pi's provider credentials in
+`~/.pi/agent/auth.json`.
+
+### First-time browser sign in
+
+1. On the CardputerZero, press `Ctrl + B` to enable the browser helper.
+   The device shows a temporary overlay with the browser URL and token.
+2. Press any key to return to Pi.
+3. On your PC, open the displayed URL, for example:
+   `http://10.160.0.113:3000/`
+4. Enter the token from the device overlay on the AgentZero sign-in page and
+   choose **Sign in**.
+5. The browser stores a 30-day `HttpOnly; SameSite=Strict` session cookie.
+   Reloading the page or restarting AgentZero does **not** require entering the
+   token again.
+
+You can also retrieve the token from a device shell:
+
+```bash
+agentzero token
+```
+
+This prints the current token, token-file path, and browser URLs.
+
+### Rotating the token
+
+To invalidate all existing browser sessions and generate a new token:
+
+```bash
+agentzero token --rotate
+```
+
+Rotation takes effect immediately without restarting AgentZero. Existing cookies
+stop working and active browser terminal WebSocket connections are closed.
+
+### Disabling browser access
+
+Press `Ctrl + B` on the device to disable the browser helper. While disabled, the
+API and WebSocket endpoints are blocked and existing browser terminal
+connections are closed. Pressing `Ctrl + B` again enables it and shows the
+token/URL overlay.
+
+For local development, run `node src/token-cli.js` (or
+`node src/token-cli.js --rotate`) instead of the installed `agentzero` wrapper.
+
 ## Environment variables
 
 - `PORT` — HTTP port, default `3000`
@@ -88,6 +142,9 @@ If the session feels slow right after launch, give Pi a moment to warm up.
 - `PI_COMMAND` — command used to launch Pi, default `pi`
 - `PI_ARGS` — extra arguments for Pi, split on spaces
 - `PI_CWD` — working directory for Pi, default workspace directory
+- `AGENTZERO_TOKEN` — optional browser token override; when set, the token file is not used
+- `AGENTZERO_TOKEN_PATH` — optional alternate path for the browser token file
+- `AGENTZERO_TERMINAL_COLS` / `AGENTZERO_TERMINAL_ROWS` — optional terminal geometry overrides
 
 ## Screenshots
 
@@ -96,6 +153,10 @@ If the session feels slow right after launch, give Pi a moment to warm up.
 ![Browser mirror on PC](Images/IMG_20261210_092428495_HDR.jpg)
 
 ![Model selection and login flow](Images/IMG_20261210_093441397_HDR.jpg)
+
+![CardputerZero Pi startup screen](Images/IMG_20261215_112655519_HDR.jpg)
+
+![Browser workspace with terminal, transcript, and files](Images/IMG_20261215_113506521_HDR.jpg)
 
 ## Vendor browser assets
 
