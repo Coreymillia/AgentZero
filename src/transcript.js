@@ -108,8 +108,8 @@ function messageBlocks(message) {
   return blocks;
 }
 
-function readSessionTranscript(sessionPath, width = 34) {
-  const lines = [];
+function readSessionEntries(sessionPath) {
+  const entries = [];
   const raw = fs.readFileSync(sessionPath, 'utf8');
   for (const rawLine of raw.split(/\r?\n/)) {
     if (!rawLine.trim()) continue;
@@ -126,13 +126,24 @@ function readSessionTranscript(sessionPath, width = 34) {
     } else if (entry.type === 'session_info' && typeof entry.name === 'string' && entry.name.trim()) {
       blocks = [{ style: 'notice', text: `[session: ${entry.name.trim()}]` }];
     }
+    if (blocks.length) entries.push(blocks);
+  }
+  return entries;
+}
 
+function readSessionBlocks(sessionPath) {
+  return readSessionEntries(sessionPath).flat();
+}
+
+function readSessionTranscript(sessionPath, width = 34) {
+  const lines = [];
+  for (const blocks of readSessionEntries(sessionPath)) {
     for (const block of blocks) {
       for (const line of wrapText(block.text, width)) {
         lines.push({ text: line, style: block.style });
       }
     }
-    if (blocks.length) lines.push({ text: '', style: 'spacer' });
+    lines.push({ text: '', style: 'spacer' });
   }
   return lines;
 }
@@ -260,6 +271,7 @@ module.exports = {
   ANSI,
   clip,
   wrapText,
+  readSessionBlocks,
   readSessionTranscript,
   findLatestSessionFile,
   resolveActiveSession,

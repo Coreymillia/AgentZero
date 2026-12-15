@@ -180,3 +180,8 @@ rendering Pi's session JSONL (user, assistant, thinking, tool calls, tool result
 `Up`/`Down` line scrolling, `PgUp`/`PgDn` half-page scrolling, `Home`/`End` jumps, and
 `Ctrl+Q`/`Esc` returning to the live Pi screen. The Pi extension `src/session-report.mjs` reports
 the active session file; a newest-session-file fallback is used if no report exists.
+
+The browser now also has a side-by-side full-text transcript pane backed by
+`/api/transcript` (session JSONL -> structured blocks), with native browser
+scrolling, selection/copy, live refresh, and independent Follow/Pause. The live
+terminal stays locked to the device geometry so the device is unaffected.

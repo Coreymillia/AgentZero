@@ -7,7 +7,7 @@ const WebSocket = require('ws');
 const pty = require('node-pty');
 
 const { DeviceUi } = require('./device-ui');
-const { readSessionTranscript, renderTranscriptView, resolveActiveSession } = require('./transcript');
+const { readSessionBlocks, readSessionTranscript, renderTranscriptView, resolveActiveSession } = require('./transcript');
 
 const ROOT = path.resolve(process.env.AGENTZERO_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const PORT = Number(process.env.PORT || 3000);
@@ -59,6 +59,12 @@ let transcriptLastMtimeMs = -1;
 let transcriptLastSize = -1;
 let transcriptRefreshTimer = null;
 let transcriptKeyBuffer = '';
+let browserTranscriptCache = {
+  session: '',
+  mtimeMs: -1,
+  size: -1,
+  blocks: [],
+};
 
 function logAgentZero(message) {
   const line = `[agentzero] ${message}`;
@@ -194,12 +200,13 @@ async function listDirectory(relPath = '') {
   return Promise.all(statPromises);
 }
 
-function sendJson(res, status, data) {
+function sendJson(res, status, data, extraHeaders = {}) {
   const body = Buffer.from(JSON.stringify(data, null, 2));
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': body.length,
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -273,6 +280,16 @@ function htmlPage() {
         <div class="hint" id="modeHint">Live</div>
       </div>
       <div id="terminal" aria-label="AgentZero terminal viewport"></div>
+    </section>
+    <section class="panel transcript-panel">
+      <div class="panel-header">
+        <h2>Transcript</h2>
+        <div class="transcript-tools">
+          <span id="transcript-status" class="hint">Loading…</span>
+          <button id="transcript-follow" class="follow-btn" type="button" aria-pressed="false">Pause</button>
+        </div>
+      </div>
+      <div id="transcript" class="transcript-body" aria-label="Session transcript" tabindex="0"></div>
     </section>
   </main>
   <script src="/vendor/xterm.js"></script>
@@ -552,6 +569,43 @@ function transcriptBodyHeight() {
 
 function transcriptMaxTop() {
   return Math.max(0, transcriptLines.length - transcriptBodyHeight());
+}
+
+function getBrowserTranscript() {
+  const sessionFile = resolveActiveSession(SESSION_REPORT_PATH, PI_CWD);
+  if (!sessionFile) {
+    browserTranscriptCache = { session: '', mtimeMs: -1, size: -1, blocks: [] };
+    return browserTranscriptCache;
+  }
+  let stat;
+  try {
+    stat = fs.statSync(sessionFile);
+  } catch (err) {
+    return {
+      session: sessionFile,
+      mtimeMs: -1,
+      size: -1,
+      blocks: [{ style: 'error', text: `Session not readable: ${err.message}` }],
+    };
+  }
+  if (sessionFile === browserTranscriptCache.session
+      && stat.mtimeMs === browserTranscriptCache.mtimeMs
+      && stat.size === browserTranscriptCache.size) {
+    return browserTranscriptCache;
+  }
+  let blocks;
+  try {
+    blocks = readSessionBlocks(sessionFile);
+  } catch (err) {
+    blocks = [{ style: 'error', text: `Transcript error: ${err.message}` }];
+  }
+  browserTranscriptCache = {
+    session: sessionFile,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+    blocks,
+  };
+  return browserTranscriptCache;
 }
 
 function refreshTranscriptLines(force = false) {
@@ -959,6 +1013,22 @@ async function main() {
         rendered: deviceUi.rendered,
         ui: deviceUi.snapshot(),
       });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/transcript') {
+      const transcript = getBrowserTranscript();
+      const etag = `"${transcript.session || 'none'}|${transcript.mtimeMs}|${transcript.size}"`;
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      return sendJson(res, 200, {
+        ok: true,
+        session: transcript.session,
+        mtimeMs: transcript.mtimeMs,
+        blocks: transcript.blocks,
+      }, { ETag: etag });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/files') {

@@ -26,7 +26,9 @@ the browser as a live mirror when you want a second view. The browser terminal i
 locked to the device terminal's actual geometry (detected from the device TTY, e.g.
 45×10 under CardputerZero APPLaunch); mouse-wheel scrolling over the browser
 terminal scrolls Pi's fullscreen transcript by sending PageUp/PageDown to the
-shared session.
+shared session. Alongside the terminal, the browser shows a full-text transcript
+pane backed by the active Pi session JSONL, with native scrolling, text selection,
+copy/paste, live refresh, and an independent Follow/Pause control.
 
 Pi may take a short warm-up after launch before the prompt and model list are
 fully ready. Because providers vary a lot, there is no single model recommendation

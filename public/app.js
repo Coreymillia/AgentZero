@@ -7,6 +7,9 @@
   const mirrorUrlEl = document.getElementById('mirror-url');
   const termEl = document.getElementById('terminal');
   const modeHintEl = document.getElementById('modeHint');
+  const transcriptEl = document.getElementById('transcript');
+  const transcriptStatusEl = document.getElementById('transcript-status');
+  const transcriptFollowBtn = document.getElementById('transcript-follow');
 
   if (mirrorUrlEl) {
     mirrorUrlEl.textContent = location.origin;
@@ -36,6 +39,10 @@
   let socket = null;
   let followLive = true;
   let reconnectTimer = null;
+  let transcriptFollow = true;
+  let transcriptLastSignature = '';
+  let transcriptLoading = false;
+  let transcriptEtag = '';
 
   function setStatus(text, state = '') {
     if (!statusEl) return;
@@ -75,6 +82,76 @@
       scrollToBottom();
       setStatus('Connected', 'ok');
     }
+  }
+
+  function updateTranscriptFollowButton() {
+    if (!transcriptFollowBtn) return;
+    transcriptFollowBtn.textContent = transcriptFollow ? 'Pause' : 'Resume';
+    transcriptFollowBtn.dataset.mode = transcriptFollow ? 'live' : 'pause';
+    transcriptFollowBtn.setAttribute('aria-pressed', String(!transcriptFollow));
+  }
+
+  function scrollTranscriptToBottom() {
+    if (!transcriptEl) return;
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }
+
+  function renderTranscript(payload) {
+    if (!transcriptEl || !payload || !Array.isArray(payload.blocks)) return;
+    const signature = `${payload.session || ''}|${JSON.stringify(payload.blocks)}`;
+    if (signature === transcriptLastSignature) return;
+    transcriptLastSignature = signature;
+    const wasAtBottom = transcriptFollow
+      || transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 32;
+    const oldScrollTop = transcriptEl.scrollTop;
+    const fragment = document.createDocumentFragment();
+    if (!payload.blocks.length) {
+      const empty = document.createElement('div');
+      empty.className = 'transcript-empty';
+      empty.textContent = 'No messages in the active session yet.';
+      fragment.appendChild(empty);
+    } else {
+      for (const block of payload.blocks) {
+        const item = document.createElement('div');
+        const styleName = String(block.style || 'assistant').replace(/[^a-z0-9_-]/gi, '');
+        item.className = `transcript-block style-${styleName || 'assistant'}`;
+        item.textContent = block.text == null ? '' : String(block.text);
+        fragment.appendChild(item);
+      }
+    }
+    transcriptEl.replaceChildren(fragment);
+    if (wasAtBottom && transcriptFollow) {
+      scrollTranscriptToBottom();
+    } else {
+      transcriptEl.scrollTop = oldScrollTop;
+    }
+    if (transcriptStatusEl) {
+      transcriptStatusEl.textContent = payload.blocks.length
+        ? `${payload.blocks.length} entries`
+        : (payload.session ? 'No messages yet' : 'No session yet');
+    }
+  }
+
+  function loadTranscript() {
+    if (!transcriptEl || transcriptLoading || document.visibilityState === 'hidden') return;
+    transcriptLoading = true;
+    const headers = transcriptEtag ? { 'If-None-Match': transcriptEtag } : {};
+    fetch('/api/transcript', { cache: 'no-store', headers })
+      .then((res) => {
+        const nextEtag = res.headers.get('ETag');
+        if (nextEtag) transcriptEtag = nextEtag;
+        if (res.status === 304) return null;
+        return res.json();
+      })
+      .then((payload) => {
+        if (payload && payload.ok) renderTranscript(payload);
+      })
+      .catch(() => {
+        if (transcriptStatusEl) transcriptStatusEl.textContent = 'Unavailable';
+      })
+      .finally(() => {
+        transcriptLoading = false;
+      });
   }
 
   function loadConfig() {
@@ -204,6 +281,24 @@
     });
   }
 
+  if (transcriptFollowBtn) {
+    transcriptFollowBtn.addEventListener('click', () => {
+      transcriptFollow = !transcriptFollow;
+      updateTranscriptFollowButton();
+      if (transcriptFollow) scrollTranscriptToBottom();
+    });
+  }
+
+  if (transcriptEl) {
+    transcriptEl.addEventListener('scroll', () => {
+      const nearBottom = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 24;
+      if (nearBottom !== transcriptFollow) {
+        transcriptFollow = nearBottom;
+        updateTranscriptFollowButton();
+      }
+    });
+  }
+
   termEl.addEventListener('click', () => {
     term.focus();
   });
@@ -211,5 +306,8 @@
   loadConfig();
   updateFollowButton();
   updateModeHint();
+  updateTranscriptFollowButton();
+  loadTranscript();
+  window.setInterval(loadTranscript, 1000);
   connect();
 })();

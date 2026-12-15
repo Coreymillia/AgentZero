@@ -81,6 +81,7 @@ body {
 .layout {
   display: flex;
   flex: 1;
+  gap: 12px;
   min-height: 0;
   padding: 10px 12px 12px;
 }
@@ -139,9 +140,76 @@ button {
 .terminal-panel {
   display: flex;
   flex-direction: column;
-  width: min(46ch, 100%);
+  flex: 0 0 min(46ch, 100%);
   min-width: 0;
   min-height: 0;
+}
+.transcript-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.transcript-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.transcript-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 18px;
+  background: #0a0f14;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.transcript-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+.transcript-block {
+  margin: 0 0 12px;
+  padding: 2px 0 2px 9px;
+  border-left: 3px solid transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.transcript-block.style-user {
+  color: #9fe8ff;
+  border-left-color: #3a7bd5;
+}
+.transcript-block.style-assistant {
+  color: #e6eeff;
+}
+.transcript-block.style-thinking {
+  color: #b69cff;
+  border-left-color: #6c4fb3;
+  font-style: italic;
+}
+.transcript-block.style-toolCall {
+  color: #f3c969;
+  border-left-color: #b58a2f;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.transcript-block.style-toolResult {
+  color: #9fb0c8;
+  border-left-color: #3d4e72;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.transcript-block.style-error {
+  color: #ff9b9b;
+  border-left-color: #b24a4a;
+}
+.transcript-block.style-notice {
+  color: #8ea3c1;
 }
 #terminal {
   flex: 1;
@@ -165,6 +233,7 @@ button {
 .file-actions,
 .upload-btn { display: none; }
 @media (max-width: 1100px) {
-  .layout { padding: 8px; }
-  .terminal-panel { width: 100%; }
+  .layout { flex-direction: column; padding: 8px; }
+  .terminal-panel { flex: 0 0 auto; width: 100%; }
+  .transcript-panel { flex: 1 1 auto; min-height: 240px; }
 }
