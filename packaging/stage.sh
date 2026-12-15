@@ -50,6 +50,12 @@ WORKSPACE="\${AGENTZERO_WORKSPACE:-\${HOME:-/home/pi}/AgentZero}"
 NODE_BIN="\$APP_RUNTIME/node/bin/node"
 PI_BIN="\$APP_RUNTIME/pi/pi"
 
+if [ "\${1:-}" = "token" ]; then
+  shift
+  cd "\$APP_RUNTIME"
+  exec "\$NODE_BIN" src/token-cli.js "\$@"
+fi
+
 mkdir -p "\$WORKSPACE"
 cd "\$APP_RUNTIME"
 export AGENTZERO_WORKSPACE="\$WORKSPACE"

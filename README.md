@@ -28,7 +28,16 @@ locked to the device terminal's actual geometry (detected from the device TTY, e
 terminal scrolls Pi's fullscreen transcript by sending PageUp/PageDown to the
 shared session. Alongside the terminal, the browser shows a full-text transcript
 pane backed by the active Pi session JSONL, with native scrolling, text selection,
-copy/paste, live refresh, and an independent Follow/Pause control.
+copy/paste, live refresh, and an independent Follow/Pause control. A Files panel
+browses workspace folders, downloads files, and uploads files via picker or
+drag-and-drop; file APIs stay confined to the workspace and hide the internal
+`.agentzero` directory.
+
+The browser UI requires a persistent token stored outside the workspace at
+`~/.config/agentzero/browser-token` (mode `0600`). The first browser connection
+asks for the token and then keeps an `HttpOnly` session cookie for 30 days. On
+the device shell, run `agentzero token` to retrieve the token and browser URLs,
+or `agentzero token --rotate` to invalidate old sessions immediately.
 
 Pi may take a short warm-up after launch before the prompt and model list are
 fully ready. Because providers vary a lot, there is no single model recommendation
@@ -40,8 +49,9 @@ not be available through a given provider, so it is worth testing a few options.
 - `Fn + PgUp` / `Fn + PgDn` scroll the terminal output history on the device.
 - `Fn + Arrow keys` move through Pi's interactive selection lists and `/`
   command menus.
-- `Ctrl + B` toggles the browser helper on or off on the device. The state is
-  stored in `.agentzero/device-state.json`.
+- `Ctrl + B` toggles the browser helper on or off on the device. When enabling
+  it, the device shows the browser URL and auth token overlay; press any key to
+  return to Pi. The state is stored in `.agentzero/device-state.json`.
 - `Ctrl + Q` opens the full-text transcript viewer for the active Pi session.
   `Up`/`Down` scroll one line, `PgUp`/`PgDn` scroll a half page, and `Home`/`End`
   jump to the top/bottom. Press `Ctrl + Q` or `Esc` to return to the live Pi screen.

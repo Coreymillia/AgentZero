@@ -185,3 +185,17 @@ The browser now also has a side-by-side full-text transcript pane backed by
 `/api/transcript` (session JSONL -> structured blocks), with native browser
 scrolling, selection/copy, live refresh, and independent Follow/Pause. The live
 terminal stays locked to the device geometry so the device is unaffected.
+
+Stage 2 added the browser Files panel: `/api/files` browse/navigation,
+`/api/upload` (picker or drag-and-drop), and `/api/download`. The file APIs now
+resolve real paths inside the workspace, reject symlink escapes, block the
+internal `.agentzero` directory, and validate upload targets/filenames.
+
+Browser auth is now implemented: `src/auth-token.js` stores a persistent random
+token in `~/.config/agentzero/browser-token` (`0600`, directory `0700`); the
+browser signs in once with the token and keeps a 30-day HMAC-derived HttpOnly
+`SameSite=Strict` cookie. HTTP routes/APIs and `/ws/terminal` require auth and a
+matching Origin; disabling the browser helper gates APIs/WS and closes clients.
+`Ctrl+B` on the device shows a token/URL overlay, and `agentzero token` /
+`agentzero token --rotate` retrieve or rotate the token live (the server watches
+the token file and invalidates old cookies/sockets).

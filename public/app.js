@@ -10,6 +10,14 @@
   const transcriptEl = document.getElementById('transcript');
   const transcriptStatusEl = document.getElementById('transcript-status');
   const transcriptFollowBtn = document.getElementById('transcript-follow');
+  const filesListEl = document.getElementById('files-list');
+  const filesPathEl = document.getElementById('files-path');
+  const filesStatusEl = document.getElementById('files-status');
+  const filesRefreshBtn = document.getElementById('files-refresh');
+  const filesUpBtn = document.getElementById('files-up');
+  const uploadInputEl = document.getElementById('upload-input');
+  const uploadButtonEl = document.getElementById('upload-button');
+  const uploadDropEl = document.getElementById('upload-drop');
 
   if (mirrorUrlEl) {
     mirrorUrlEl.textContent = location.origin;
@@ -43,6 +51,8 @@
   let transcriptLastSignature = '';
   let transcriptLoading = false;
   let transcriptEtag = '';
+  let currentWorkspacePath = '';
+  let filesLoading = false;
 
   function setStatus(text, state = '') {
     if (!statusEl) return;
@@ -151,6 +161,122 @@
       })
       .finally(() => {
         transcriptLoading = false;
+      });
+  }
+
+  function formatBytes(value) {
+    const size = Number(value) || 0;
+    if (size < 1024) return `${size} B`;
+    if (size < 1024 * 1024) return `${(size / 1024).toFixed(size < 10240 ? 1 : 0)} KB`;
+    if (size < 1024 * 1024 * 1024) return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+    return `${(size / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  }
+
+  function setFilesStatus(text) {
+    if (filesStatusEl) filesStatusEl.textContent = text;
+  }
+
+  function renderFiles(payload) {
+    const normalizedPath = payload.path || '';
+    currentWorkspacePath = normalizedPath;
+    if (filesPathEl) filesPathEl.textContent = normalizedPath ? `/${normalizedPath}` : '/';
+    if (filesUpBtn) filesUpBtn.disabled = !normalizedPath;
+    if (!filesListEl) return;
+    filesListEl.replaceChildren();
+
+    const files = Array.isArray(payload.files) ? payload.files.slice() : [];
+    files.sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'directory' ? -1 : 1;
+      return String(a.name).localeCompare(String(b.name));
+    });
+    if (!files.length) {
+      const empty = document.createElement('div');
+      empty.className = 'files-empty';
+      empty.textContent = 'Empty folder';
+      filesListEl.appendChild(empty);
+      return;
+    }
+
+    const fragment = document.createDocumentFragment();
+    for (const entry of files) {
+      const row = document.createElement('div');
+      row.className = 'file-row';
+      if (entry.type === 'directory') {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'file-name dir-name';
+        button.textContent = `▸ ${entry.name}/`;
+        button.title = entry.path;
+        button.addEventListener('click', () => loadFiles(entry.path));
+        row.appendChild(button);
+      } else if (entry.type === 'file') {
+        const link = document.createElement('a');
+        link.className = 'file-name';
+        link.href = `/api/download?path=${encodeURIComponent(entry.path)}`;
+        link.textContent = `↓ ${entry.name}`;
+        link.title = `Download ${entry.name}`;
+        link.setAttribute('download', entry.name);
+        row.appendChild(link);
+        const meta = document.createElement('span');
+        meta.className = 'file-meta';
+        meta.textContent = formatBytes(entry.size);
+        meta.title = new Date(entry.mtimeMs).toLocaleString();
+        row.appendChild(meta);
+      } else {
+        const label = document.createElement('span');
+        label.className = 'file-name';
+        label.textContent = entry.name;
+        row.appendChild(label);
+      }
+      fragment.appendChild(row);
+    }
+    filesListEl.appendChild(fragment);
+  }
+
+  function loadFiles(relPath = currentWorkspacePath) {
+    if (!filesListEl || filesLoading) return;
+    filesLoading = true;
+    setFilesStatus('Loading…');
+    fetch(`/api/files?path=${encodeURIComponent(relPath || '')}`, { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((payload) => {
+        if (!payload || !payload.ok) throw new Error((payload && payload.error) || 'Failed to list files');
+        renderFiles(payload);
+        setFilesStatus(`${payload.files.length} items`);
+      })
+      .catch((err) => {
+        setFilesStatus(err.message || 'Error');
+        if (filesListEl) {
+          filesListEl.replaceChildren();
+          const error = document.createElement('div');
+          error.className = 'files-error';
+          error.textContent = err.message || 'Failed to list files';
+          filesListEl.appendChild(error);
+        }
+      })
+      .finally(() => {
+        filesLoading = false;
+      });
+  }
+
+  function uploadFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setFilesStatus(`Uploading ${files.length}…`);
+    const form = new FormData();
+    for (const file of files) form.append('file', file, file.name);
+    fetch(`/api/upload?path=${encodeURIComponent(currentWorkspacePath)}`, { method: 'POST', body: form })
+      .then((res) => res.json())
+      .then((payload) => {
+        if (!payload || !payload.ok) {
+          const message = payload && (payload.error || (payload.errors || []).join(', '));
+          throw new Error(message || 'Upload failed');
+        }
+        setFilesStatus(`Uploaded ${files.length}`);
+        loadFiles(currentWorkspacePath);
+      })
+      .catch((err) => {
+        setFilesStatus(err.message || 'Upload failed');
       });
   }
 
@@ -299,6 +425,47 @@
     });
   }
 
+  if (filesRefreshBtn) {
+    filesRefreshBtn.addEventListener('click', () => loadFiles(currentWorkspacePath));
+  }
+
+  if (filesUpBtn) {
+    filesUpBtn.addEventListener('click', () => {
+      if (!currentWorkspacePath) return;
+      const parts = currentWorkspacePath.split('/').filter(Boolean);
+      parts.pop();
+      loadFiles(parts.join('/'));
+    });
+  }
+
+  if (uploadButtonEl && uploadInputEl) {
+    uploadButtonEl.addEventListener('click', () => uploadInputEl.click());
+    uploadInputEl.addEventListener('change', () => {
+      uploadFiles(uploadInputEl.files);
+      uploadInputEl.value = '';
+    });
+  }
+
+  if (uploadDropEl) {
+    const stopDrag = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    uploadDropEl.addEventListener('dragover', (event) => {
+      stopDrag(event);
+      uploadDropEl.classList.add('dragover');
+    });
+    uploadDropEl.addEventListener('dragleave', (event) => {
+      stopDrag(event);
+      uploadDropEl.classList.remove('dragover');
+    });
+    uploadDropEl.addEventListener('drop', (event) => {
+      stopDrag(event);
+      uploadDropEl.classList.remove('dragover');
+      uploadFiles(event.dataTransfer ? event.dataTransfer.files : null);
+    });
+  }
+
   termEl.addEventListener('click', () => {
     term.focus();
   });
@@ -308,6 +475,7 @@
   updateModeHint();
   updateTranscriptFollowButton();
   loadTranscript();
+  loadFiles('');
   window.setInterval(loadTranscript, 1000);
   connect();
 })();

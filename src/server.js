@@ -7,7 +7,16 @@ const WebSocket = require('ws');
 const pty = require('node-pty');
 
 const { DeviceUi } = require('./device-ui');
-const { readSessionBlocks, readSessionTranscript, renderTranscriptView, resolveActiveSession } = require('./transcript');
+const {
+  ensureToken,
+  getBrowserUrls,
+  getTokenPath,
+  isAuthenticated,
+  isValidToken,
+  readTokenFile,
+  sessionCookie,
+} = require('./auth-token');
+const { clip, readSessionBlocks, readSessionTranscript, renderTranscriptView, resolveActiveSession } = require('./transcript');
 
 const ROOT = path.resolve(process.env.AGENTZERO_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const PORT = Number(process.env.PORT || 3000);
@@ -59,6 +68,10 @@ let transcriptLastMtimeMs = -1;
 let transcriptLastSize = -1;
 let transcriptRefreshTimer = null;
 let transcriptKeyBuffer = '';
+let browserTokenValue = '';
+let browserTokenMtimeMs = -1;
+let browserTokenSize = -1;
+let browserOverlayActive = false;
 let browserTranscriptCache = {
   session: '',
   mtimeMs: -1,
@@ -159,6 +172,24 @@ function saveDeviceState() {
   );
 }
 
+function ensurePiStartupSettings() {
+  try {
+    let parsed = {};
+    try {
+      parsed = JSON.parse(fs.readFileSync(PI_SETTINGS_PATH, 'utf8'));
+    } catch (err) {
+      if (err.code !== 'ENOENT') return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+    if (parsed.quietStartup !== undefined) return;
+    parsed.quietStartup = 'header';
+    fs.mkdirSync(path.dirname(PI_SETTINGS_PATH), { recursive: true });
+    fs.writeFileSync(PI_SETTINGS_PATH, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+  } catch {
+    // Best effort: Pi can still start with its launch-time default.
+  }
+}
+
 function refreshPiSettingsState() {
   try {
     const raw = fs.readFileSync(PI_SETTINGS_PATH, 'utf8');
@@ -176,28 +207,96 @@ function refreshPiSettingsState() {
 
 function safeResolve(base, rel = '') {
   const resolved = path.resolve(base, rel || '.');
-  const normalizedBase = base.endsWith(path.sep) ? base : `${base}${path.sep}`;
-  if (resolved !== base && !resolved.startsWith(normalizedBase)) {
+  const baseResolved = path.resolve(base);
+  const normalizedBase = baseResolved.endsWith(path.sep) ? baseResolved : `${baseResolved}${path.sep}`;
+  if (resolved !== baseResolved && !resolved.startsWith(normalizedBase)) {
     throw new Error('Path escapes workspace');
   }
   return resolved;
 }
 
+function getWorkspaceRootReal() {
+  return fs.realpathSync(ROOT);
+}
+
+function ensureInsideWorkspace(realPath, label = 'Path') {
+  const rootReal = getWorkspaceRootReal();
+  const prefix = rootReal.endsWith(path.sep) ? rootReal : `${rootReal}${path.sep}`;
+  if (realPath !== rootReal && !realPath.startsWith(prefix)) {
+    throw new Error(`${label} escapes workspace`);
+  }
+  const relative = path.relative(rootReal, realPath).split(path.sep);
+  if (relative.some((segment) => segment === '.agentzero')) {
+    throw new Error('Path is not accessible');
+  }
+  return realPath;
+}
+
+function isBlockedWorkspacePath(relPath) {
+  const normalized = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  return normalized.split('/').some((segment) => segment === '.agentzero');
+}
+
+function workspacePath(relPath = '', { allowMissing = false } = {}) {
+  if (isBlockedWorkspacePath(relPath)) {
+    throw new Error('Path is not accessible');
+  }
+  const resolved = safeResolve(ROOT, relPath);
+  if (allowMissing) {
+    let existing = resolved;
+    while (!fs.existsSync(existing)) {
+      const parent = path.dirname(existing);
+      if (parent === existing) break;
+      existing = parent;
+    }
+    const realExisting = ensureInsideWorkspace(fs.realpathSync(existing));
+    if (realExisting === resolved) return realExisting;
+    const suffix = path.relative(existing, resolved);
+    return ensureInsideWorkspace(path.join(realExisting, suffix));
+  }
+  return ensureInsideWorkspace(fs.realpathSync(resolved));
+}
+
 async function listDirectory(relPath = '') {
-  const dir = safeResolve(ROOT, relPath);
+  const dir = workspacePath(relPath);
+  const rootReal = getWorkspaceRootReal();
+  const stat = await fsp.stat(dir);
+  if (!stat.isDirectory()) {
+    throw new Error('Not a directory');
+  }
   const entries = await fsp.readdir(dir, { withFileTypes: true });
-  const statPromises = entries.map(async (entry) => {
+  const files = [];
+  for (const entry of entries) {
+    if (entry.name === '.agentzero') continue;
     const abs = path.join(dir, entry.name);
-    const stat = await fsp.stat(abs);
-    return {
+    let lstat;
+    try {
+      lstat = await fsp.lstat(abs);
+    } catch {
+      continue;
+    }
+    let targetStat = lstat;
+    if (lstat.isSymbolicLink()) {
+      try {
+        const real = ensureInsideWorkspace(await fsp.realpath(abs));
+        targetStat = await fsp.stat(real);
+      } catch {
+        continue;
+      }
+    }
+    const relative = path.relative(rootReal, abs).split(path.sep).join('/');
+    files.push({
       name: entry.name,
-      type: entry.isDirectory() ? 'directory' : 'file',
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      path: path.relative(ROOT, abs).split(path.sep).join('/'),
-    };
-  });
-  return Promise.all(statPromises);
+      type: targetStat.isDirectory() ? 'directory' : (targetStat.isFile() ? 'file' : 'other'),
+      size: targetStat.size,
+      mtimeMs: targetStat.mtimeMs,
+      path: relative,
+    });
+  }
+  return {
+    path: path.relative(rootReal, dir).split(path.sep).join('/'),
+    files,
+  };
 }
 
 function sendJson(res, status, data, extraHeaders = {}) {
@@ -291,6 +390,25 @@ function htmlPage() {
       </div>
       <div id="transcript" class="transcript-body" aria-label="Session transcript" tabindex="0"></div>
     </section>
+    <section class="panel files-panel">
+      <div class="panel-header">
+        <h2>Files</h2>
+        <div class="files-tools">
+          <span id="files-status" class="hint">Loading…</span>
+          <button id="files-refresh" class="small-btn" type="button">Refresh</button>
+        </div>
+      </div>
+      <div class="files-toolbar">
+        <span id="files-path" class="files-path">/</span>
+        <button id="files-up" class="small-btn" type="button">Up</button>
+      </div>
+      <div id="files-list" class="files-list" aria-label="Workspace files"></div>
+      <div class="upload-drop" id="upload-drop">
+        <input id="upload-input" type="file" multiple hidden />
+        <button id="upload-button" class="upload-btn" type="button">Upload files</button>
+        <span class="hint">or drag files here</span>
+      </div>
+    </section>
   </main>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/xterm-addon-fit.js"></script>
@@ -328,19 +446,66 @@ function browserDisabledPage() {
 
 async function handleUpload(req, res, query) {
   const targetRel = query.get('path') || '';
-  const targetDir = safeResolve(ROOT, targetRel);
+  const targetDir = workspacePath(targetRel, { allowMissing: true });
   await fsp.mkdir(targetDir, { recursive: true });
+  const realTargetDir = ensureInsideWorkspace(fs.realpathSync(targetDir));
+  const rootReal = getWorkspaceRootReal();
 
   const busboy = Busboy({ headers: req.headers, limits: { fileSize: 1024 * 1024 * 1024 } });
   const files = [];
   const errors = [];
+  let pending = 0;
+  let busboyFinished = false;
+
+  const respondWhenDone = () => {
+    if (!busboyFinished || pending > 0) return;
+    if (errors.length) {
+      sendJson(res, 400, { ok: false, errors });
+      return;
+    }
+    sendJson(res, 200, { ok: true, files });
+  };
 
   busboy.on('file', (fieldname, file, info) => {
-    const filename = path.basename(info.filename || 'upload.bin');
-    const targetPath = path.join(targetDir, filename);
+    let filename = path.basename(String(info.filename || 'upload.bin')).replace(/[\x00-\x1f\x7f]/g, '_').trim();
+    if (!filename || filename === '.' || filename === '..') filename = 'upload.bin';
+    if (filename === '.agentzero') {
+      errors.push('Invalid filename');
+      file.resume();
+      return;
+    }
+    const targetPath = path.join(realTargetDir, filename);
+    let existing = null;
+    try {
+      existing = fs.lstatSync(targetPath);
+    } catch {
+      existing = null;
+    }
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+      errors.push(`Cannot overwrite non-regular file: ${filename}`);
+      file.resume();
+      return;
+    }
     const out = fs.createWriteStream(targetPath);
-    const entry = { fieldname, filename, path: path.relative(ROOT, targetPath).split(path.sep).join('/') };
+    const entry = {
+      fieldname,
+      filename,
+      path: path.relative(rootReal, targetPath).split(path.sep).join('/'),
+    };
     files.push(entry);
+    pending += 1;
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      pending -= 1;
+      respondWhenDone();
+    };
+    out.on('finish', settle);
+    out.on('error', (err) => {
+      errors.push(`${filename}: ${err.message}`);
+      settle();
+    });
     file.on('limit', () => {
       errors.push(`File too large: ${filename}`);
       out.destroy(new Error('File too large'));
@@ -353,11 +518,8 @@ async function handleUpload(req, res, query) {
   });
 
   busboy.on('finish', () => {
-    if (errors.length) {
-      sendJson(res, 400, { ok: false, errors });
-      return;
-    }
-    sendJson(res, 200, { ok: true, files });
+    busboyFinished = true;
+    respondWhenDone();
   });
 
   req.pipe(busboy);
@@ -394,7 +556,7 @@ function writeTerminalOutput(data) {
   if (clean.trim()) {
     deviceUi.appendOutput(clean);
   }
-  if (process.stdout.writable && !transcriptViewerActive) {
+  if (process.stdout.writable && !transcriptViewerActive && !browserOverlayActive) {
     process.stdout.write(data);
   }
   broadcastTerminal({ type: 'output', data });
@@ -455,8 +617,207 @@ function setAuthProvider(provider) {
   return true;
 }
 
+function closeTerminalClients() {
+  for (const ws of terminalClients) {
+    try {
+      ws.close(1000, 'Authorization changed');
+    } catch {
+      // Ignore close errors.
+    }
+  }
+  terminalClients.clear();
+}
+
+function loadBrowserToken(force = false) {
+  const envToken = process.env.AGENTZERO_TOKEN ? String(process.env.AGENTZERO_TOKEN).trim() : '';
+  if (envToken) {
+    const changed = Boolean(browserTokenValue) && browserTokenValue !== envToken;
+    browserTokenValue = envToken;
+    browserTokenMtimeMs = -1;
+    browserTokenSize = -1;
+    if (changed) closeTerminalClients();
+    return browserTokenValue;
+  }
+
+  const tokenPath = getTokenPath();
+  let stat = null;
+  try {
+    stat = fs.statSync(tokenPath);
+  } catch {
+    stat = null;
+  }
+  if (!stat) {
+    try {
+      ensureToken();
+      stat = fs.statSync(tokenPath);
+    } catch {
+      return browserTokenValue;
+    }
+  }
+  if (!force && browserTokenValue
+      && stat.mtimeMs === browserTokenMtimeMs
+      && stat.size === browserTokenSize) {
+    return browserTokenValue;
+  }
+  const token = readTokenFile();
+  if (!token) return browserTokenValue;
+  const changed = Boolean(browserTokenValue) && token !== browserTokenValue;
+  browserTokenValue = token;
+  browserTokenMtimeMs = stat.mtimeMs;
+  browserTokenSize = stat.size;
+  if (changed) closeTerminalClients();
+  return browserTokenValue;
+}
+
+function initializeBrowserToken() {
+  loadBrowserToken(true);
+  const timer = setInterval(() => {
+    try {
+      loadBrowserToken(false);
+    } catch {
+      // Best effort token reload.
+    }
+  }, 1000);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+function isSameOriginRequest(req) {
+  const origin = req.headers && req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+function readRequestBody(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    let size = 0;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('Request too large'));
+        req.destroy();
+        return;
+      }
+      body += chunk.toString('utf8');
+    });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[ch]);
+}
+
+function loginPage(errorMessage = '') {
+  const error = errorMessage ? `<p class="error">${escapeHtml(errorMessage)}</p>` : '';
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentZero sign in</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
+    html, body { margin: 0; min-height: 100%; background: #080b10; color: #d8e4ff; }
+    body { display: grid; place-items: center; padding: 24px; }
+    .card { width: min(460px, 100%); border: 1px solid #27364c; border-radius: 16px; padding: 22px; background: #0f1620; }
+    h1 { margin: 0 0 10px; font-size: 20px; }
+    p { margin: 0 0 14px; line-height: 1.45; color: #b8c7e6; }
+    .error { color: #ff9b9b; }
+    label { display: block; margin-bottom: 6px; font-size: 13px; color: #9fb0c8; }
+    input { box-sizing: border-box; width: 100%; margin-bottom: 14px; padding: 10px 12px; border: 1px solid #27364c; border-radius: 10px; background: #121b29; color: #d8e4ff; font: inherit; }
+    button { width: 100%; padding: 10px 12px; border: 1px solid #3d4e72; border-radius: 10px; background: #25304a; color: #d8e4ff; font: inherit; cursor: pointer; }
+    .note { margin-top: 16px; font-size: 12px; color: #8ea3c1; }
+    code { padding: 2px 5px; border-radius: 5px; background: #121b29; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>AgentZero browser sign in</h1>
+    <p>Enter the browser token shown on the device.</p>
+    ${error}
+    <form method="post" action="/auth">
+      <label for="token">Browser token</label>
+      <input id="token" name="token" type="password" autocomplete="off" autofocus placeholder="Enter token" />
+      <button type="submit">Sign in</button>
+    </form>
+    <p class="note">On the device, press <code>Ctrl+B</code> to show the token, or run <code>agentzero token</code>.</p>
+  </div>
+</body>
+</html>`;
+}
+
+async function handleAuthLogin(req, res) {
+  if (!isSameOriginRequest(req)) {
+    return serveText(res, 403, 'Forbidden');
+  }
+  let body;
+  try {
+    body = await readRequestBody(req);
+  } catch (err) {
+    return serveText(res, 400, err.message);
+  }
+  const token = new URLSearchParams(body).get('token') || '';
+  const currentToken = loadBrowserToken();
+  if (!isValidToken(token, currentToken)) {
+    return serveText(res, 401, loginPage('Invalid token.'), 'text/html; charset=utf-8');
+  }
+  res.writeHead(303, {
+    Location: '/',
+    'Set-Cookie': sessionCookie(currentToken),
+    'Cache-Control': 'no-store',
+  });
+  res.end();
+}
+
+function renderBrowserTokenOverlay() {
+  if (!browserOverlayActive) return;
+  const token = loadBrowserToken() || '(unavailable)';
+  const urls = getBrowserUrls(PORT);
+  const localUrl = `http://127.0.0.1:${PORT}/`;
+  const primaryUrl = urls.find((url) => !url.includes('127.0.0.1') && !url.includes('localhost')) || urls[0] || localUrl;
+  const rows = [
+    'Browser helper: ON',
+    `URL: ${clip(primaryUrl, TERMINAL_COLS - 5)}`,
+    `Local: ${clip(localUrl, TERMINAL_COLS - 7)}`,
+    'Token:',
+    clip(token, TERMINAL_COLS),
+    '',
+    'Enter token in browser',
+    'Press any key to return',
+  ].slice(0, TERMINAL_ROWS).map((line) => clip(line, TERMINAL_COLS));
+  if (process.stdout.writable) {
+    process.stdout.write(`\x1b[2J\x1b[H\x1b[0m${rows.join('\r\n')}`);
+  }
+}
+
+function openBrowserTokenOverlay() {
+  if (transcriptViewerActive) closeTranscriptViewer();
+  browserOverlayActive = true;
+  renderBrowserTokenOverlay();
+}
+
+function closeBrowserTokenOverlay() {
+  if (!browserOverlayActive) return;
+  browserOverlayActive = false;
+  if (process.stdout.writable) process.stdout.write('\x1b[0m');
+  forcePiRedraw();
+}
+
 function toggleBrowserHelper() {
   browserEnabled = !browserEnabled;
+  if (!browserEnabled) closeTerminalClients();
   try {
     saveDeviceState();
   } catch {
@@ -465,6 +826,7 @@ function toggleBrowserHelper() {
   const state = browserEnabled ? 'enabled' : 'disabled';
   deviceUi.appendOutput(`[browser] helper ${state}.`);
   deviceUi.setStatus(`Browser helper ${state}`);
+  if (browserEnabled) openBrowserTokenOverlay();
 }
 
 async function runAgentZeroUpdate(args = ['--check']) {
@@ -814,6 +1176,12 @@ function handleDeviceInput(data, source = 'hardware') {
   if (!text) {
     return;
   }
+  if (source === 'hardware' && browserOverlayActive) {
+    const toggleAgain = text.includes('\u0002');
+    closeBrowserTokenOverlay();
+    if (toggleAgain) toggleBrowserHelper();
+    return;
+  }
   if (source === 'hardware' && transcriptViewerActive) {
     handleTranscriptInput(text);
     return;
@@ -907,13 +1275,14 @@ function attachStdinMirror() {
 async function handleDownload(req, res, query) {
   const rel = query.get('path');
   if (!rel) return serveText(res, 400, 'Missing path');
-  const filePath = safeResolve(ROOT, rel);
+  const filePath = workspacePath(rel);
   const stat = await fsp.stat(filePath);
   if (!stat.isFile()) return serveText(res, 400, 'Not a file');
+  const safeName = path.basename(filePath).replace(/["\r\n]/g, '_');
   res.writeHead(200, {
     'Content-Type': 'application/octet-stream',
     'Content-Length': stat.size,
-    'Content-Disposition': `attachment; filename="${path.basename(filePath)}"`,
+    'Content-Disposition': `attachment; filename="${safeName}"`,
     'Cache-Control': 'no-store',
   });
   fs.createReadStream(filePath).pipe(res);
@@ -946,9 +1315,11 @@ function createTerminalSocket(ws) {
 
 async function main() {
   ensureRoot();
+  ensurePiStartupSettings();
   loadDeviceState();
   refreshPiSettingsState();
   saveDeviceState();
+  initializeBrowserToken();
   deviceUi.setStatus(`Ready for ${deviceAuthProvider}`);
   startPiSession();
   attachStdinMirror();
@@ -958,13 +1329,44 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
 
+    if (req.method === 'GET' && url.pathname === '/health') {
+      return serveText(res, 200, 'ok');
+    }
+
+    if (!browserEnabled) {
+      if (req.method === 'GET' && url.pathname === '/') {
+        return serveText(res, 200, browserDisabledPage(), 'text/html; charset=utf-8');
+      }
+      return serveText(res, 403, 'Browser helper is disabled');
+    }
+
+    if (url.pathname === '/auth') {
+      if (req.method === 'POST') {
+        return await handleAuthLogin(req, res);
+      }
+      if (req.method === 'GET') {
+        return serveText(res, 200, loginPage(), 'text/html; charset=utf-8');
+      }
+      return serveText(res, 405, 'Method not allowed');
+    }
+
+    const token = loadBrowserToken();
+    if (!isAuthenticated(req.headers, token)) {
+      if (req.method === 'GET' && url.pathname === '/') {
+        return serveText(res, 200, loginPage(), 'text/html; charset=utf-8');
+      }
+      if (url.pathname.startsWith('/api/')) {
+        return sendJson(res, 401, { ok: false, error: 'Unauthorized' });
+      }
+      return serveText(res, 401, 'Unauthorized');
+    }
+
+    if (req.method === 'POST' && !isSameOriginRequest(req)) {
+      return sendJson(res, 403, { ok: false, error: 'Forbidden' });
+    }
+
     if (req.method === 'GET' && url.pathname === '/') {
-      return serveText(
-        res,
-        200,
-        browserEnabled ? htmlPage() : browserDisabledPage(),
-        'text/html; charset=utf-8',
-      );
+      return serveText(res, 200, htmlPage(), 'text/html; charset=utf-8');
     }
 
     if (req.method === 'GET' && url.pathname === '/app.js') {
@@ -1034,8 +1436,8 @@ async function main() {
     if (req.method === 'GET' && url.pathname === '/api/files') {
       try {
         const relPath = url.searchParams.get('path') || '';
-        const files = await listDirectory(relPath);
-        return sendJson(res, 200, { ok: true, path: relPath, files });
+        const listing = await listDirectory(relPath);
+        return sendJson(res, 200, { ok: true, path: listing.path, files: listing.files });
       } catch (err) {
         return sendJson(res, 400, { ok: false, error: err.message });
       }
@@ -1043,22 +1445,22 @@ async function main() {
 
     if (req.method === 'POST' && url.pathname === '/api/upload') {
       try {
-        return handleUpload(req, res, url.searchParams);
+        return await handleUpload(req, res, url.searchParams);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
+        if (!res.headersSent) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
       }
     }
 
     if (req.method === 'GET' && url.pathname === '/api/download') {
       try {
-        return handleDownload(req, res, url.searchParams);
+        return await handleDownload(req, res, url.searchParams);
       } catch (err) {
-        return sendJson(res, 400, { ok: false, error: err.message });
+        if (!res.headersSent) {
+          return sendJson(res, 400, { ok: false, error: err.message });
+        }
       }
-    }
-
-    if (req.method === 'GET' && url.pathname === '/health') {
-      return serveText(res, 200, 'ok');
     }
 
     return serveText(res, 404, 'Not found');
@@ -1069,13 +1471,29 @@ async function main() {
 
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
-    if (url.pathname === '/ws/terminal') {
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
-      });
+    const reject = (status, reason) => {
+      socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
+      socket.destroy();
+    };
+    if (url.pathname !== '/ws/terminal') {
+      reject(404, 'Not Found');
       return;
     }
-    socket.destroy();
+    if (!browserEnabled) {
+      reject(403, 'Forbidden');
+      return;
+    }
+    if (!isSameOriginRequest(req)) {
+      reject(403, 'Forbidden');
+      return;
+    }
+    if (!isAuthenticated(req.headers, loadBrowserToken())) {
+      reject(401, 'Unauthorized');
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
   });
 
   server.listen(PORT, () => {

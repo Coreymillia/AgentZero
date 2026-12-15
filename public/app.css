@@ -211,6 +211,101 @@ button {
 .transcript-block.style-notice {
   color: #8ea3c1;
 }
+.files-panel {
+  display: flex;
+  flex: 0 0 280px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.files-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.small-btn,
+.upload-btn {
+  padding: 5px 8px;
+  font-size: 11px;
+  border-radius: 8px;
+}
+.files-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #0d131d;
+}
+.files-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.files-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 4px 0;
+  background: #0b1119;
+  scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
+}
+.file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 10px;
+  border-bottom: 1px solid rgba(39, 54, 76, 0.35);
+}
+.file-row:hover { background: rgba(39, 54, 76, 0.35); }
+.file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--text);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: none;
+}
+.file-name:hover { color: #a7a0ff; }
+.file-name.dir-name { color: #9fe8ff; }
+.file-meta {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: 10px;
+}
+.files-empty,
+.files-error {
+  padding: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.files-error { color: var(--bad); }
+.upload-drop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--line);
+  background: #0d131d;
+}
+.upload-drop.dragover {
+  background: #1a2a44;
+}
 #terminal {
   flex: 1;
   min-height: 0;
@@ -224,16 +319,9 @@ button {
 #terminal .xterm-viewport {
   scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
-.files-panel,
-.files,
-.file-row,
-.empty,
-.file-label,
-.file-meta,
-.file-actions,
-.upload-btn { display: none; }
 @media (max-width: 1100px) {
   .layout { flex-direction: column; padding: 8px; }
   .terminal-panel { flex: 0 0 auto; width: 100%; }
-  .transcript-panel { flex: 1 1 auto; min-height: 240px; }
+  .transcript-panel { flex: 0 0 auto; min-height: 240px; }
+  .files-panel { flex: 0 0 auto; min-height: 220px; }
 }
