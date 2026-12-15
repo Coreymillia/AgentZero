@@ -22,10 +22,15 @@ without typing into Pi; typing or new output snaps the view back to the live
 prompt.
 
 AgentZero is device-first: use the CardputerZero UI for day-to-day work, and use
-the browser as a live mirror when you want a second view.
+the browser as a live mirror when you want a second view. The browser terminal is
+locked to the device's 34×32 PTY geometry; mouse-wheel scrolling over the browser
+terminal scrolls Pi's fullscreen transcript by sending PageUp/PageDown to the
+shared session.
 
 Pi may take a short warm-up after launch before the prompt and model list are
-fully ready.
+fully ready. Because providers vary a lot, there is no single model recommendation
+that fits every setup; some flagship models may be too heavy for the board or may
+not be available through a given provider, so it is worth testing a few options.
 
 ## CardputerZero controls
 
@@ -36,13 +41,15 @@ fully ready.
   stored in `.agentzero/device-state.json`.
 - `Ctrl + U` checks for AgentZero updates with the bundled updater command.
 - Provider and model selection are handled by Pi itself; use `/login` first, then
-  `/model` to choose the model you want to work with.
+  `/model` to choose the model you want to work with. In the model picker, press
+  `Ctrl + S` to save the selected model as the default for future launches.
 
 ## Getting started
 
 1. Launch AgentZero on the CardputerZero.
 2. First, use `/login` to authenticate one of the available providers.
-3. Use `/model` to pick the model you want.
+3. Use `/model` to pick the model you want. Press `Ctrl + S` in the model picker
+   if you want to save it as the default for future launches.
 4. Start working in the terminal; the browser mirror will follow along.
 
 ```bash

@@ -13,7 +13,11 @@
     mirrorUrlEl.href = location.origin;
   }
 
+  let deviceCols = 34;
+  let deviceRows = 32;
   const term = new Terminal({
+    cols: deviceCols,
+    rows: deviceRows,
     cursorBlink: true,
     scrollback: 5000,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
@@ -27,10 +31,7 @@
       selectionBackground: 'rgba(128, 255, 234, 0.25)',
     },
   });
-  const fit = new FitAddon.FitAddon();
-  term.loadAddon(fit);
   term.open(termEl);
-  fit.fit();
 
   let socket = null;
   let followLive = true;
@@ -83,6 +84,11 @@
         if (workspaceEl) workspaceEl.textContent = cfg.workspace || '';
         if (modelEl) modelEl.textContent = cfg.piDefaultModel || 'unknown';
         if (providerEl) providerEl.textContent = cfg.piDefaultProvider || 'unknown';
+        if (Number.isFinite(cfg.terminalCols) && Number.isFinite(cfg.terminalRows)) {
+          deviceCols = cfg.terminalCols;
+          deviceRows = cfg.terminalRows;
+          term.resize(deviceCols, deviceRows);
+        }
       })
       .catch(() => {});
   }
@@ -92,10 +98,39 @@
     socket.send(JSON.stringify({ type: 'input', data }));
   }
 
-  function sendResize() {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    socket.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }));
+  const wheelThresholdPx = 60;
+  let wheelAccumulator = 0;
+
+  function handleTerminalWheel(event) {
+    const active = term.buffer?.active;
+    if (!active || active.type !== 'alternate') {
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+
+    let delta = event.deltaY;
+    if (event.deltaMode === 1) {
+      delta *= 16;
+    } else if (event.deltaMode === 2) {
+      delta *= 100;
+    }
+    if (!delta) return;
+
+    if ((wheelAccumulator < 0 && delta > 0) || (wheelAccumulator > 0 && delta < 0)) {
+      wheelAccumulator = 0;
+    }
+    wheelAccumulator += delta;
+
+    let steps = 0;
+    while (Math.abs(wheelAccumulator) >= wheelThresholdPx && steps < 3) {
+      sendInput(wheelAccumulator < 0 ? '\x1b[5~' : '\x1b[6~');
+      wheelAccumulator -= Math.sign(wheelAccumulator) * wheelThresholdPx;
+      steps += 1;
+    }
   }
+
+  termEl.addEventListener('wheel', handleTerminalWheel, { passive: false, capture: true });
 
   function connect() {
     if (reconnectTimer) {
@@ -109,7 +144,6 @@
     socket.addEventListener('open', () => {
       setStatus('Connected', 'ok');
       term.focus();
-      sendResize();
       if (followLive) {
         scrollToBottom();
       }
@@ -169,14 +203,6 @@
       setFollowLive(!followLive);
     });
   }
-
-  window.addEventListener('resize', () => {
-    fit.fit();
-    sendResize();
-    if (followLive) {
-      scrollToBottom();
-    }
-  });
 
   termEl.addEventListener('click', () => {
     term.focus();

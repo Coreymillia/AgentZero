@@ -23,7 +23,6 @@ let terminalBuffer = '';
 let deviceInputBuffer = '';
 let deviceMode = 'chat';
 let deviceAuthProvider = process.env.PI_AUTH_PROVIDER || 'openai';
-let deviceLoginSecret = '';
 let browserEnabled = process.env.AGENTZERO_BROWSER === '1';
 let piDefaultProvider = process.env.PI_PROVIDER || '';
 let piDefaultModel = process.env.PI_MODEL || '';
@@ -72,9 +71,6 @@ function loadDeviceState() {
   try {
     const raw = fs.readFileSync(DEVICE_STATE_PATH, 'utf8');
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed.loginSecret === 'string') {
-      deviceLoginSecret = parsed.loginSecret;
-    }
     if (parsed && typeof parsed.authProvider === 'string' && parsed.authProvider) {
       deviceAuthProvider = parsed.authProvider;
     }
@@ -92,18 +88,41 @@ function loadDeviceState() {
   }
 }
 
+function writeStateFile(filePath, text) {
+  const directory = path.dirname(filePath);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(directory, 0o700);
+  } catch {
+    // Best effort on filesystems that do not support chmod.
+  }
+  const tempPath = path.join(
+    directory,
+    `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
+  );
+  try {
+    fs.writeFileSync(tempPath, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    fs.chmodSync(tempPath, 0o600);
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // Ignore cleanup errors.
+    }
+    throw err;
+  }
+}
+
 function saveDeviceState() {
-  fs.mkdirSync(path.dirname(DEVICE_STATE_PATH), { recursive: true });
-  fs.writeFileSync(
+  writeStateFile(
     DEVICE_STATE_PATH,
     `${JSON.stringify({
-      loginSecret: deviceLoginSecret,
       authProvider: deviceAuthProvider,
       browserEnabled,
       piDefaultProvider,
       piDefaultModel,
     }, null, 2)}\n`,
-    'utf8',
   );
 }
 
@@ -369,7 +388,6 @@ function showAuthState() {
   const lines = [
     `[auth] provider: ${deviceAuthProvider}`,
     `[auth] mode: ${deviceMode}`,
-    `[auth] secret staged: ${deviceLoginSecret ? 'yes' : 'no'}`,
     `[auth] login in flight: ${loginInFlight ? 'yes' : 'no'}`,
     `[auth] browser helper: ${browserEnabled ? 'on' : 'off'}`,
   ];
@@ -486,8 +504,6 @@ async function completeLogin(provider, secret) {
   try {
     const result = await runAuthLogin(provider, secret);
     if ((result.exitCode ?? 1) === 0) {
-      deviceLoginSecret = '';
-      saveDeviceState();
       deviceUi.appendOutput(`[login] Saved API key for ${provider}.`);
       deviceUi.setStatus(`Login saved for ${provider}`);
     } else {
@@ -604,10 +620,6 @@ function createTerminalSocket(ws) {
       const msg = JSON.parse(raw.toString());
       if (msg.type === 'input' && typeof msg.data === 'string') {
         handleDeviceInput(msg.data, 'browser');
-      } else if (msg.type === 'resize') {
-        const cols = Math.max(20, Math.min(TERMINAL_COLS, Number(msg.cols) || TERMINAL_COLS));
-        const rows = Math.max(5, Number(msg.rows) || TERMINAL_ROWS);
-        sharedShell?.resize(cols, rows);
       }
     } catch {
       // Ignore malformed messages.
@@ -624,7 +636,7 @@ async function main() {
   loadDeviceState();
   refreshPiSettingsState();
   saveDeviceState();
-  deviceUi.setStatus(deviceLoginSecret ? `Login staged for ${deviceAuthProvider}` : `Ready for ${deviceAuthProvider}`);
+  deviceUi.setStatus(`Ready for ${deviceAuthProvider}`);
   startPiSession();
   attachStdinMirror();
 
@@ -677,6 +689,8 @@ async function main() {
         piCwd: PI_CWD,
         piDefaultProvider,
         piDefaultModel,
+        terminalCols: TERMINAL_COLS,
+        terminalRows: TERMINAL_ROWS,
       });
     }
 
