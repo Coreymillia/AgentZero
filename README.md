@@ -24,7 +24,7 @@ prompt.
 
 AgentZero is device-first: use the CardputerZero UI for day-to-day work, and use
 the browser as a live mirror when you want a second view. The current package
-version is `0.1.4`, and the bundled Pi runtime is `1.10.0`. On startup AgentZero
+version is `0.1.5`, and the bundled Pi runtime is `1.10.0`. On startup AgentZero
 ensures Pi's `~/.pi/agent/settings.json` defaults include `quietStartup: "header"`
 and `collapseChangelog: true`, so Pi upgrades show a condensed one-line update
 notice instead of filling the small device screen with the full What's New
