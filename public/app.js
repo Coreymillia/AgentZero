@@ -18,6 +18,14 @@
   const uploadInputEl = document.getElementById('upload-input');
   const uploadButtonEl = document.getElementById('upload-button');
   const uploadDropEl = document.getElementById('upload-drop');
+  const qrOpenBtn = document.getElementById('qr-open');
+  const qrModal = document.getElementById('qr-modal');
+  const qrCloseBtn = document.getElementById('qr-close');
+  const qrWebuiEl = document.getElementById('qr-webui');
+  const qrWebuiUrlEl = document.getElementById('qr-webui-url');
+  const qrGithubEl = document.getElementById('qr-github');
+  const qrGithubUrlEl = document.getElementById('qr-github-url');
+  const GITHUB_REPO_URL = 'https://github.com/Coreymillia/AgentZero';
 
   if (mirrorUrlEl) {
     mirrorUrlEl.textContent = location.origin;
@@ -53,6 +61,7 @@
   let transcriptEtag = '';
   let currentWorkspacePath = '';
   let filesLoading = false;
+  let webuiQrUrl = `${location.origin}/`;
 
   function setStatus(text, state = '') {
     if (!statusEl) return;
@@ -292,6 +301,10 @@
           deviceRows = cfg.terminalRows;
           term.resize(deviceCols, deviceRows);
         }
+        if (Array.isArray(cfg.browserUrls) && cfg.browserUrls.length) {
+          const lanUrl = cfg.browserUrls.find((url) => !url.includes('127.0.0.1') && !url.includes('localhost'));
+          webuiQrUrl = lanUrl || cfg.browserUrls[0] || webuiQrUrl;
+        }
       })
       .catch(() => {});
   }
@@ -299,6 +312,60 @@
   function sendInput(data) {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     socket.send(JSON.stringify({ type: 'input', data }));
+  }
+
+  function createQrSvg(text) {
+    if (typeof window.qrcode !== 'function') return null;
+    try {
+      const qr = window.qrcode(0, 'M');
+      qr.addData(text);
+      qr.make();
+      return qr.createSvgTag({
+        cellSize: 8,
+        margin: 32,
+        scalable: true,
+        alt: { text: `QR code for ${text}` },
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  function renderQrInto(target, text) {
+    if (!target) return;
+    const svg = createQrSvg(text);
+    if (!svg) {
+      target.textContent = 'QR generator unavailable';
+      return;
+    }
+    target.innerHTML = svg;
+  }
+
+  function populateQrModal() {
+    const webuiUrl = webuiQrUrl || `${location.origin}/`;
+    renderQrInto(qrWebuiEl, webuiUrl);
+    renderQrInto(qrGithubEl, GITHUB_REPO_URL);
+    if (qrWebuiUrlEl) {
+      qrWebuiUrlEl.textContent = webuiUrl;
+      qrWebuiUrlEl.href = webuiUrl;
+    }
+    if (qrGithubUrlEl) {
+      qrGithubUrlEl.textContent = GITHUB_REPO_URL;
+      qrGithubUrlEl.href = GITHUB_REPO_URL;
+    }
+  }
+
+  function openQrModal() {
+    if (!qrModal) return;
+    populateQrModal();
+    qrModal.hidden = false;
+    if (qrCloseBtn) qrCloseBtn.focus();
+  }
+
+  function closeQrModal() {
+    if (!qrModal || qrModal.hidden) return;
+    qrModal.hidden = true;
+    term.focus();
   }
 
   const wheelThresholdPx = 60;
@@ -445,6 +512,31 @@
       uploadInputEl.value = '';
     });
   }
+
+  if (qrOpenBtn) {
+    qrOpenBtn.addEventListener('click', openQrModal);
+  }
+  if (qrCloseBtn) {
+    qrCloseBtn.addEventListener('click', closeQrModal);
+  }
+  if (qrModal) {
+    qrModal.addEventListener('click', (event) => {
+      if (event.target === qrModal) closeQrModal();
+    });
+  }
+  window.addEventListener('keydown', (event) => {
+    if (!qrModal || qrModal.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeQrModal();
+    }
+  }, true);
+  window.addEventListener('keydown', (event) => {
+    if (event.altKey && event.shiftKey && event.code === 'KeyQ') {
+      event.preventDefault();
+      openQrModal();
+    }
+  }, true);
 
   if (uploadDropEl) {
     const stopDrag = (event) => {

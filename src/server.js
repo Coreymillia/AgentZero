@@ -72,6 +72,7 @@ let browserTokenValue = '';
 let browserTokenMtimeMs = -1;
 let browserTokenSize = -1;
 let browserOverlayActive = false;
+let shareOverlayActive = false;
 let browserTranscriptCache = {
   session: '',
   mtimeMs: -1,
@@ -181,8 +182,16 @@ function ensurePiStartupSettings() {
       if (err.code !== 'ENOENT') return;
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
-    if (parsed.quietStartup !== undefined) return;
-    parsed.quietStartup = 'header';
+    let changed = false;
+    if (parsed.quietStartup === undefined) {
+      parsed.quietStartup = 'header';
+      changed = true;
+    }
+    if (parsed.collapseChangelog === undefined) {
+      parsed.collapseChangelog = true;
+      changed = true;
+    }
+    if (!changed) return;
     fs.mkdirSync(path.dirname(PI_SETTINGS_PATH), { recursive: true });
     fs.writeFileSync(PI_SETTINGS_PATH, `${JSON.stringify(parsed, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
   } catch {
@@ -363,6 +372,7 @@ function htmlPage() {
       </div>
     </div>
     <div class="status-group">
+      <button id="qr-open" class="small-btn" type="button">QR / Share</button>
       <button id="follow-live" class="follow-btn" type="button" aria-pressed="false">Pause</button>
       <div id="status" class="status">Connecting…</div>
     </div>
@@ -410,8 +420,31 @@ function htmlPage() {
       </div>
     </section>
   </main>
+  <div id="qr-modal" class="qr-modal" hidden>
+    <div class="qr-dialog" role="dialog" aria-modal="true" aria-labelledby="qr-title">
+      <div class="qr-dialog-header">
+        <h2 id="qr-title">Scan to connect</h2>
+        <button id="qr-close" class="small-btn" type="button">Close</button>
+      </div>
+      <div class="qr-grid">
+        <section class="qr-card">
+          <h3>WebUI</h3>
+          <div id="qr-webui" class="qr-code"></div>
+          <a id="qr-webui-url" class="qr-url" href="#" target="_blank" rel="noreferrer"></a>
+          <p class="qr-note">Open the WebUI on a phone or PC. The browser token is shown on the device with <code>Ctrl+B</code> or <code>agentzero token</code> and is intentionally not embedded in the QR URL.</p>
+        </section>
+        <section class="qr-card">
+          <h3>GitHub repository</h3>
+          <div id="qr-github" class="qr-code"></div>
+          <a id="qr-github-url" class="qr-url" href="https://github.com/Coreymillia/AgentZero" target="_blank" rel="noreferrer"></a>
+          <p class="qr-note">Scan to open the AgentZero source repository on GitHub.</p>
+        </section>
+      </div>
+    </div>
+  </div>
   <script src="/vendor/xterm.js"></script>
   <script src="/vendor/xterm-addon-fit.js"></script>
+  <script src="/vendor/qrcode.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>`;
@@ -556,7 +589,7 @@ function writeTerminalOutput(data) {
   if (clean.trim()) {
     deviceUi.appendOutput(clean);
   }
-  if (process.stdout.writable && !transcriptViewerActive && !browserOverlayActive) {
+  if (process.stdout.writable && !transcriptViewerActive && !browserOverlayActive && !shareOverlayActive) {
     process.stdout.write(data);
   }
   broadcastTerminal({ type: 'output', data });
@@ -804,6 +837,7 @@ function renderBrowserTokenOverlay() {
 
 function openBrowserTokenOverlay() {
   if (transcriptViewerActive) closeTranscriptViewer();
+  if (shareOverlayActive) closeShareOverlay();
   browserOverlayActive = true;
   renderBrowserTokenOverlay();
 }
@@ -811,6 +845,41 @@ function openBrowserTokenOverlay() {
 function closeBrowserTokenOverlay() {
   if (!browserOverlayActive) return;
   browserOverlayActive = false;
+  if (process.stdout.writable) process.stdout.write('\x1b[0m');
+  forcePiRedraw();
+}
+
+function renderShareOverlay() {
+  if (!shareOverlayActive) return;
+  const token = loadBrowserToken() || '(unavailable)';
+  const urls = getBrowserUrls(PORT);
+  const localUrl = `http://127.0.0.1:${PORT}/`;
+  const primaryUrl = urls.find((url) => !url.includes('127.0.0.1') && !url.includes('localhost')) || urls[0] || localUrl;
+  const rows = [
+    'Share / QR',
+    `WebUI: ${clip(primaryUrl, TERMINAL_COLS - 7)}`,
+    `Local: ${clip(localUrl, TERMINAL_COLS - 7)}`,
+    `Token: ${clip(token, TERMINAL_COLS - 7)}`,
+    `GitHub: ${clip('https://github.com/Coreymillia/AgentZero', TERMINAL_COLS - 8)}`,
+    'QR: open WebUI, click QR / Share',
+    'or press Alt+Shift+Q in browser',
+    'Press any key to return',
+  ].slice(0, TERMINAL_ROWS).map((line) => clip(line, TERMINAL_COLS));
+  if (process.stdout.writable) {
+    process.stdout.write(`\x1b[2J\x1b[H\x1b[0m${rows.join('\r\n')}`);
+  }
+}
+
+function openShareOverlay() {
+  if (transcriptViewerActive) closeTranscriptViewer();
+  if (browserOverlayActive) closeBrowserTokenOverlay();
+  shareOverlayActive = true;
+  renderShareOverlay();
+}
+
+function closeShareOverlay() {
+  if (!shareOverlayActive) return;
+  shareOverlayActive = false;
   if (process.stdout.writable) process.stdout.write('\x1b[0m');
   forcePiRedraw();
 }
@@ -1182,6 +1251,10 @@ function handleDeviceInput(data, source = 'hardware') {
     if (toggleAgain) toggleBrowserHelper();
     return;
   }
+  if (source === 'hardware' && shareOverlayActive) {
+    closeShareOverlay();
+    return;
+  }
   if (source === 'hardware' && transcriptViewerActive) {
     handleTranscriptInput(text);
     return;
@@ -1204,6 +1277,11 @@ function handleDeviceInput(data, source = 'hardware') {
       if (ch === '\u0002') {
         toggleBrowserHelper();
         continue;
+      }
+      if (ch === '\u0012') {
+        forwarded = '';
+        openShareOverlay();
+        return;
       }
       if (ch === '\u0015') {
         runAgentZeroUpdate(['--check']).catch((err) => {
@@ -1406,6 +1484,7 @@ async function main() {
         piDefaultModel,
         terminalCols: TERMINAL_COLS,
         terminalRows: TERMINAL_ROWS,
+        browserUrls: getBrowserUrls(PORT),
       });
     }
 
@@ -1505,6 +1584,7 @@ async function main() {
           '[AgentZero] Open this URL in any browser on the device or network.',
           '[AgentZero] Browser helper is enabled.',
           '[AgentZero] Press Ctrl+Q to view the full session transcript.',
+          '[AgentZero] Press Ctrl+R for WebUI, token, and GitHub share info.',
           '',
         ].join('\r\n')
       : [
@@ -1513,6 +1593,7 @@ async function main() {
           '[AgentZero] Press Ctrl+B in the terminal to toggle it on.',
           '[AgentZero] Pi is already running in the shared terminal session.',
           '[AgentZero] Press Ctrl+Q to view the full session transcript.',
+          '[AgentZero] Press Ctrl+R for WebUI, token, and GitHub share info.',
           '',
         ].join('\r\n');
     appendTerminalBuffer(notice);

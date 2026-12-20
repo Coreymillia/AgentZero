@@ -28,7 +28,8 @@ cp -a "$PI_BUILD_DIR"/. "$RUNTIME_DIR/pi/"
 cp "$ROOT_DIR/packaging/updater/update-manifest.json" "$UPDATE_DIR/update-manifest.json"
 cp "$ROOT_DIR/packaging/updater/RELEASE_NOTES.md" "$UPDATE_DIR/RELEASE_NOTES.md"
 cp "$ROOT_DIR/packaging/updater/agentzero-update.sh" "$UPDATE_DIR/agentzero-update.sh"
-chmod 0755 "$UPDATE_DIR/agentzero-update.sh"
+cp "$ROOT_DIR/packaging/updater/pi-update.sh" "$UPDATE_DIR/pi-update.sh"
+chmod 0755 "$UPDATE_DIR/agentzero-update.sh" "$UPDATE_DIR/pi-update.sh"
 printf '%s\n' "$PKG_VERSION" > "$UPDATE_DIR/current-version.txt"
 chmod 0644 "$UPDATE_DIR/current-version.txt"
 
@@ -48,12 +49,29 @@ set -e
 APP_RUNTIME="/usr/share/APPLaunch/apps/$PKG_NAME/runtime"
 WORKSPACE="\${AGENTZERO_WORKSPACE:-\${HOME:-/home/pi}/AgentZero}"
 NODE_BIN="\$APP_RUNTIME/node/bin/node"
+DATA_HOME="\${XDG_DATA_HOME:-\${HOME:-/home/pi}/.local/share}"
+USER_PI_DIR="\${AGENTZERO_PI_DIR:-\$DATA_HOME/agentzero/pi}"
 PI_BIN="\$APP_RUNTIME/pi/pi"
+PI_PACKAGE_JSON="\$APP_RUNTIME/pi/package.json"
+if [ -x "\$USER_PI_DIR/pi" ]; then
+  PI_BIN="\$USER_PI_DIR/pi"
+  PI_PACKAGE_JSON="\$USER_PI_DIR/package.json"
+fi
 
 if [ "\${1:-}" = "token" ]; then
   shift
   cd "\$APP_RUNTIME"
   exec "\$NODE_BIN" src/token-cli.js "\$@"
+fi
+
+if [ "\${1:-}" = "pi-update" ]; then
+  shift
+  exec "\$APP_RUNTIME/update/pi-update.sh" "\$@"
+fi
+
+if [ "\${1:-}" = "pi-version" ]; then
+  "\$NODE_BIN" -e 'const fs = require("fs"); const pkg = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); console.log(pkg.version || "unknown");' "\$PI_PACKAGE_JSON"
+  exit 0
 fi
 
 mkdir -p "\$WORKSPACE"

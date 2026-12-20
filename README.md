@@ -4,9 +4,10 @@ AgentZero is a simple WebUI wrapper around the Pi coding agent.
 
 ## What it does
 
-- starts Pi in a browser-based terminal session
-- lets you upload files to the device
-- lets you download files back from the device
+- starts Pi on the CardputerZero terminal and mirrors the same live session in the browser
+- lets you upload files to the device and download files back
+- shows transcript, file browsing, and QR/share tools in the browser UI
+- bundles Pi 1.10.0 and includes an updater for newer Pi releases
 - keeps Pi itself unchanged
 
 ## Status
@@ -22,8 +23,14 @@ without typing into Pi; typing or new output snaps the view back to the live
 prompt.
 
 AgentZero is device-first: use the CardputerZero UI for day-to-day work, and use
-the browser as a live mirror when you want a second view. The browser terminal is
-locked to the device terminal's actual geometry (detected from the device TTY, e.g.
+the browser as a live mirror when you want a second view. The current package
+version is `0.1.4`, and the bundled Pi runtime is `1.10.0`. On startup AgentZero
+ensures Pi's `~/.pi/agent/settings.json` defaults include `quietStartup: "header"`
+and `collapseChangelog: true`, so Pi upgrades show a condensed one-line update
+notice instead of filling the small device screen with the full What's New
+changelog. The app icon is the Pi logo from `packaging/icon.png`.
+
+The browser terminal is locked to the device terminal's actual geometry (detected from the device TTY, e.g.
 45×10 under CardputerZero APPLaunch); mouse-wheel scrolling over the browser
 terminal scrolls Pi's fullscreen transcript by sending PageUp/PageDown to the
 shared session. Alongside the terminal, the browser shows a full-text transcript
@@ -55,7 +62,16 @@ not be available through a given provider, so it is worth testing a few options.
 - `Ctrl + Q` opens the full-text transcript viewer for the active Pi session.
   `Up`/`Down` scroll one line, `PgUp`/`PgDn` scroll a half page, and `Home`/`End`
   jump to the top/bottom. Press `Ctrl + Q` or `Esc` to return to the live Pi screen.
+- `Ctrl + R` shows the share overlay with the WebUI URL, browser token, and the
+  AgentZero GitHub repository URL. Press any key to return to Pi. QR codes for the
+  WebUI and GitHub repository are available in the browser UI via the **QR / Share**
+  button or `Alt + Shift + Q` in the browser; the device terminal is only 45×10
+  cells, which is too small for a scannable QR code.
+  Note: APPLaunch does not forward the `Fn` modifier to terminal apps, so `Fn + Q`
+  cannot be detected inside AgentZero; `Ctrl + R` is the device hotkey instead.
 - `Ctrl + U` checks for AgentZero updates with the bundled updater command.
+- `agentzero pi-update --check` / `agentzero pi-update --apply` checks for or
+  installs the latest upstream Pi release (see **Updating Pi** below).
 - Provider and model selection are handled by Pi itself; use `/login` first, then
   `/model` to choose the model you want to work with. In the model picker, press
   `Ctrl + S` to save the selected model as the default for future launches.
@@ -145,6 +161,15 @@ For local development, run `node src/token-cli.js` (or
 - `AGENTZERO_TOKEN` — optional browser token override; when set, the token file is not used
 - `AGENTZERO_TOKEN_PATH` — optional alternate path for the browser token file
 - `AGENTZERO_TERMINAL_COLS` / `AGENTZERO_TERMINAL_ROWS` — optional terminal geometry overrides
+- `AGENTZERO_PI_DIR` — optional override for the user-installed Pi runtime directory used by the wrapper and Pi updater
+
+## App icon
+
+The AgentZero app icon is `packaging/icon.png` (256×256 RGBA), rendered from `packaging/icon.svg` (the Pi
+logo SVG). It is staged to
+`/usr/share/APPLaunch/share/images/agentzero.png` on the device. APPLaunch caches
+launcher icons at startup, so restart APPLaunch (or reboot) after replacing the
+icon to see it in the launcher.
 
 ## Screenshots
 
@@ -158,13 +183,56 @@ For local development, run `node src/token-cli.js` (or
 
 ![Browser workspace with terminal, transcript, and files](Images/IMG_20261215_113506521_HDR.jpg)
 
+## QR codes in the browser UI
+
+The browser UI has a **QR / Share** button (also `Alt + Shift + Q`). It displays:
+
+- a QR code for the current WebUI URL (`http://<device-ip>:3000/`)
+- a QR code for the AgentZero GitHub repository
+  (`https://github.com/Coreymillia/AgentZero`)
+
+The browser token is intentionally **not** embedded in the WebUI QR URL. Tokens in
+query strings leak into browser history and referrers; the token is already shown
+on the device with `Ctrl + B` / `Ctrl + R` or with `agentzero token`.
+
+## Updating Pi
+
+AgentZero bundles Pi and can also update Pi independently of the Debian package.
+The updater resolves the latest release from
+`https://github.com/earendil-works/pi/releases`, downloads the matching
+`pi-linux-<arch>.tar.gz` asset, verifies it against the release `SHA256SUMS`, and
+installs it into a user-writable directory:
+
+```text
+~/.local/share/agentzero/pi
+```
+
+The `agentzero` wrapper prefers that directory over the bundled
+`runtime/pi` when present, so no root access is needed and a future AgentZero
+package update cannot overwrite the updated Pi runtime.
+
+```bash
+agentzero pi-version
+agentzero pi-update --check
+agentzero pi-update --apply
+agentzero pi-update --status
+```
+
+After `--apply`, restart AgentZero to launch the updated Pi binary. Set
+`AGENTZERO_PI_DIR` to override the install directory, or run
+`agentzero-update --check` to check for an AgentZero package update.
+
 ## Vendor browser assets
 
-The WebUI uses local copies of xterm.js and the fit addon. Regenerate them with:
+The WebUI uses local copies of xterm.js, the fit addon, and qrcode-generator.
+Regenerate the xterm copies with:
 
 ```bash
 npm run vendor:webui
 ```
+
+The QR code generator is vendored at `public/vendor/qrcode.js`
+(QR Code Generator for JavaScript, MIT, © 2009 Kazuhiko Arase).
 
 ## Build Pi for bundling
 
@@ -175,7 +243,8 @@ npm run build:pi
 
 If `PI_SOURCE_DIR` is not set, the build script prefers a nearby `pi-main/`
 checkout when present, otherwise it clones the upstream Pi repo.
-The CardputerZero package build runs this automatically.
+The CardputerZero package build runs this automatically. The local `pi-main/`
+checkout and `dist/pi-build` runtime are currently pinned to Pi 1.10.0.
 
 ## CardputerZero packaging
 
@@ -183,3 +252,8 @@ The repo includes AppBuilder metadata and packaging scaffolding under
 `app-builder.json` and `packaging/`.
 Run `packaging/build.sh` to build the bundled Pi runtime and `packaging/stage.sh`
 to assemble the AppLaunch filesystem layout.
+The package version lives in `package.json`, `package-lock.json`,
+`packaging/meta.env`, and `app-builder.json`; keep them in sync when releasing.
+The staging script installs the Pi logo icon, both update scripts
+(`agentzero-update` for the package and `pi-update` for Pi), and the wrapper with
+`token`, `pi-update`, and `pi-version` subcommands.
